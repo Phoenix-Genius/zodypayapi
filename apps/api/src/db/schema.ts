@@ -15,6 +15,9 @@ export const SWAP_STATUSES = [
   'FAILED',
 ] as const;
 export const DELIVERY_STATUSES = ['PENDING', 'SUCCEEDED', 'FAILED'] as const;
+export const LEDGER_TYPES = ['PAYMENT', 'WITHDRAWAL', 'WITHDRAWAL_REVERSAL'] as const;
+export const WALLET_SOURCES = ['phrase', 'generated', 'manual'] as const;
+export const WITHDRAWAL_STATUSES = ['REQUESTED', 'COMPLETED', 'REJECTED', 'CANCELED'] as const;
 
 // Money is stored as canonical decimal strings and only ever handled with decimal.js;
 // SQLite has no exact decimal type, so we never do arithmetic on it in SQL.
@@ -27,6 +30,12 @@ export const users = sqliteTable('users', {
   email: text('email').notNull().unique(),
   passwordHash: text('password_hash').notNull(),
   role: text('role', { enum: ROLES }).notNull().default('MERCHANT'),
+  // Account-wide payout default; apps inherit it unless they set their own. No address means
+  // payouts go to a platform wallet and are credited to the merchant's balance.
+  settleCoin: text('settle_coin'),
+  settleNetwork: text('settle_network'),
+  settleAddress: text('settle_address'),
+  settleMemo: text('settle_memo'),
   disabledAt: ts('disabled_at'),
   createdAt: createdAt(),
 });
@@ -54,9 +63,10 @@ export const apps = sqliteTable(
     name: text('name').notNull(),
     webhookUrl: text('webhook_url'),
     webhookSecretEnc: text('webhook_secret_enc').notNull(),
-    settleCoin: text('settle_coin').notNull(),
-    settleNetwork: text('settle_network').notNull(),
-    settleAddress: text('settle_address').notNull(),
+    // Null coin = use the owner's account settings. Null address = platform wallet (custodial).
+    settleCoin: text('settle_coin'),
+    settleNetwork: text('settle_network'),
+    settleAddress: text('settle_address'),
     settleMemo: text('settle_memo'),
     underpayTolBps: integer('underpay_tol_bps').notNull().default(50),
     createdAt: createdAt(),
@@ -99,6 +109,8 @@ export const payments = sqliteTable(
     settleNetwork: text('settle_network').notNull(),
     settleAddress: text('settle_address').notNull(),
     settleMemo: text('settle_memo'),
+    /** Settles to a platform wallet; the amount is credited to the merchant's balance. */
+    custodial: integer('custodial', { mode: 'boolean' }).notNull().default(false),
     settleExpected: money('settle_expected').notNull(),
     settleReceived: money('settle_received'),
     underpayTolBps: integer('underpay_tol_bps').notNull(),
@@ -218,6 +230,94 @@ export const providerConfigs = sqliteTable('provider_configs', {
   updatedAt: ts('updated_at').notNull().$defaultFn(() => new Date()),
 });
 
+/**
+ * Recovery phrases / Monero keys, encrypted in the admin's browser (PBKDF2 of their password →
+ * AES-GCM). The server only ever stores and returns ciphertext; it never sees the plaintext.
+ */
+export const walletSecrets = sqliteTable('wallet_secrets', {
+  id: text('id').primaryKey(),
+  kind: text('kind', { enum: ['phrase', 'monero'] }).notNull(),
+  hint: text('hint'),
+  /** Admin whose password encrypts it. */
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id),
+  ciphertext: text('ciphertext', { mode: 'json' }).notNull().$type<{ v: 1; salt: string; iv: string; ct: string; iter: number }>(),
+  createdAt: createdAt(),
+});
+
+/** Wallets the platform receives into for merchants without their own payout address. */
+export const platformWallets = sqliteTable(
+  'platform_wallets',
+  {
+    id: text('id').primaryKey(),
+    coin: text('coin').notNull(),
+    network: text('network').notNull(),
+    address: text('address').notNull(),
+    memo: text('memo'),
+    /** phrase = from the main recovery phrase (replaced on re-import), generated = its own wallet, manual = pasted. */
+    source: text('source', { enum: WALLET_SOURCES }).notNull().default('manual'),
+    /** First word of the recovery phrase the address came from (null for manual and Monero keys). */
+    phraseHint: text('phrase_hint'),
+    /** Encrypted backup of the phrase/keys behind this address, if the admin saved one. */
+    secretId: text('secret_id').references(() => walletSecrets.id),
+    /** Used when no wallet matches the merchant's chosen coin and network. */
+    isDefault: integer('is_default', { mode: 'boolean' }).notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex('platform_wallets_asset_uq').on(t.coin, t.network)],
+);
+
+/** Merchant balances held in platform wallets. A balance is the sum of its entries. */
+export const ledgerEntries = sqliteTable(
+  'ledger_entries',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    mode: text('mode', { enum: MODES }).notNull(),
+    coin: text('coin').notNull(),
+    network: text('network').notNull(),
+    amount: money('amount').notNull(), // signed
+    type: text('type', { enum: LEDGER_TYPES }).notNull(),
+    paymentId: text('payment_id').references(() => payments.id),
+    withdrawalId: text('withdrawal_id').references(() => withdrawals.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index('ledger_user_idx').on(t.userId, t.mode),
+    uniqueIndex('ledger_payment_uq').on(t.paymentId),
+    uniqueIndex('ledger_withdrawal_type_uq').on(t.withdrawalId, t.type),
+  ],
+);
+
+export const withdrawals = sqliteTable(
+  'withdrawals',
+  {
+    id: text('id').primaryKey(), // wd_...
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    mode: text('mode', { enum: MODES }).notNull(),
+    coin: text('coin').notNull(),
+    network: text('network').notNull(),
+    amount: money('amount').notNull(),
+    // Destination may be a different asset; the admin converts when paying out.
+    toCoin: text('to_coin').notNull(),
+    toNetwork: text('to_network').notNull(),
+    toAddress: text('to_address').notNull(),
+    toMemo: text('to_memo'),
+    status: text('status', { enum: WITHDRAWAL_STATUSES }).notNull().default('REQUESTED'),
+    txHash: text('tx_hash'),
+    note: text('note'),
+    processedAt: ts('processed_at'),
+    createdAt: createdAt(),
+    updatedAt: ts('updated_at').notNull().$defaultFn(() => new Date()),
+  },
+  (t) => [index('withdrawals_user_idx').on(t.userId, t.createdAt), index('withdrawals_status_idx').on(t.status, t.createdAt)],
+);
+
 export type User = typeof users.$inferSelect;
 export type App = typeof apps.$inferSelect;
 export type ApiKey = typeof apiKeys.$inferSelect;
@@ -225,6 +325,9 @@ export type Payment = typeof payments.$inferSelect;
 export type Swap = typeof swaps.$inferSelect;
 export type PaymentEvent = typeof paymentEvents.$inferSelect;
 export type WebhookDelivery = typeof webhookDeliveries.$inferSelect;
+export type WalletSecret = typeof walletSecrets.$inferSelect;
+export type PlatformWallet = typeof platformWallets.$inferSelect;
+export type Withdrawal = typeof withdrawals.$inferSelect;
 export type Mode = (typeof MODES)[number];
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 export type SwapStatus = (typeof SWAP_STATUSES)[number];

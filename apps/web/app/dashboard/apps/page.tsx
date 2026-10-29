@@ -34,9 +34,12 @@ export default function AppsPage() {
                       </Link>
                     </td>
                     <td className="px-5 py-3">
-                      {a.settle_coin} · {a.settle_network}
+                      {a.settlement ? `${a.settlement.coin} · ${a.settlement.network}` : '—'}
+                      {a.uses_account_settlement && <span className="block text-xs text-muted">account default</span>}
                     </td>
-                    <td className="px-5 py-3 font-mono text-xs text-muted">{shorten(a.settle_address)}</td>
+                    <td className="px-5 py-3 font-mono text-xs text-muted">
+                      {a.settlement?.address ? shorten(a.settlement.address) : a.settlement ? 'ZodyPay balance' : '—'}
+                    </td>
                     <td className="px-5 py-3 text-muted">{formatDate(a.created_at)}</td>
                   </tr>
                 ))}

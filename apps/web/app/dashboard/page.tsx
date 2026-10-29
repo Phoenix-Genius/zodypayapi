@@ -33,7 +33,7 @@ export default function Overview() {
             <Card className="transition hover:border-brand/50">
               <p className="font-medium">{a.name}</p>
               <p className="mt-1 text-sm text-muted">
-                Settles in {a.settle_coin} on {a.settle_network}
+                {a.settlement ? `Settles in ${a.settlement.coin} on ${a.settlement.network}${a.settlement.custodial ? ' to your balance' : ''}` : 'No payout wallet yet'}
               </p>
               <p className="mt-3 font-mono text-xs text-muted">{a.id}</p>
             </Card>

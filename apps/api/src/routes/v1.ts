@@ -50,6 +50,9 @@ export const PaymentSchema = z
       network: z.string(),
       address: z.string(),
       memo: nullableString,
+      custodial: z
+        .boolean()
+        .describe('True when the payout goes to a ZodyPay platform wallet and is credited to your balance instead of your own wallet'),
       expected_amount: z.string().describe('Amount of the settlement coin the merchant must receive'),
       received_amount: nullableString,
       tx_hash: nullableString,

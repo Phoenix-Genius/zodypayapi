@@ -1,0 +1,1 @@
+ALTER TABLE `platform_wallets` ADD `phrase_hint` text;

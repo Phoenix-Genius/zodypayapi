@@ -13,11 +13,16 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
   const params = useSearchParams();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (mode === 'register' && password !== confirm) {
+      setError('Passwords do not match');
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -57,6 +62,14 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
                 onChange={(e) => setPassword(e.target.value)}
               />
             </Field>
+            {mode === 'register' && (
+              <Field
+                label="Confirm password"
+                hint={confirm && confirm !== password ? <span className="text-danger">Passwords do not match.</span> : undefined}
+              >
+                <Input type="password" autoComplete="new-password" required value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+              </Field>
+            )}
             <Button type="submit" loading={loading} className="w-full">
               {mode === 'login' ? 'Log in' : 'Create account'}
             </Button>

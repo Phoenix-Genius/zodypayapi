@@ -4,44 +4,65 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { requireUser } from '../auth.js';
 import type { Ctx } from '../context.js';
-import { apiKeys, apps, webhookDeliveries, type App, type User } from '../db/schema.js';
+import { apiKeys, apps, users, webhookDeliveries, type App, type User } from '../db/schema.js';
 import { generateApiKey, generateWebhookSecret } from '../lib/crypto.js';
 import { badRequest, notFound } from '../lib/errors.js';
 import { newId } from '../lib/ids.js';
 import { validateWebhookUrl } from '../lib/ssrf.js';
 import { coinCode, cryptoAddress, decimalString, memo, modeParam, networkId } from '../lib/validation.js';
+import { balancesFor, closeWithdrawal, listWithdrawals, publicWithdrawal, requestWithdrawal } from '../services/balances.js';
 import { createPayment, publicPayment } from '../services/payments.js';
 import { getCatalog } from '../services/providers.js';
+import { listPlatformWallets, pickPlatformWallet, settleConfig } from '../services/settlement.js';
 import { paymentStats } from '../services/stats.js';
 import { resendDelivery, sendTestWebhook } from '../services/webhooks.js';
 import { PAYMENT_STATUSES, listPayments, paymentDetail, publicDelivery } from './shared.js';
 
+// Coin + network pick the token to receive; without an address it's received into a platform
+// wallet and credited to the merchant's balance. On apps, a null coin means "use account settings".
 const settlement = {
-  settle_coin: coinCode,
-  settle_network: networkId,
-  settle_address: cryptoAddress,
+  settle_coin: coinCode.nullish(),
+  settle_network: networkId.nullish(),
+  settle_address: cryptoAddress.nullish().or(z.literal('')),
   settle_memo: memo.nullish(),
 };
+type SettlementBody = { settle_coin?: string | null; settle_network?: string | null; settle_address?: string | null; settle_memo?: string | null };
+
+/** Normalizes a settlement body to columns; an empty coin clears the whole override. */
+function settleColumns(b: SettlementBody) {
+  if (!b.settle_coin) return { settleCoin: null, settleNetwork: null, settleAddress: null, settleMemo: null };
+  if (!b.settle_network) throw badRequest('settle_network is required with settle_coin');
+  return { settleCoin: b.settle_coin, settleNetwork: b.settle_network, settleAddress: b.settle_address || null, settleMemo: b.settle_memo || null };
+}
 
 const appParams = z.object({ appId: z.string().max(64) });
-
-function publicApp(a: App) {
-  return {
-    id: a.id,
-    name: a.name,
-    webhook_url: a.webhookUrl,
-    settle_coin: a.settleCoin,
-    settle_network: a.settleNetwork,
-    settle_address: a.settleAddress,
-    settle_memo: a.settleMemo,
-    underpay_tolerance_bps: a.underpayTolBps,
-    created_at: a.createdAt.toISOString(),
-  };
-}
 
 export async function dashboardRoutes(app: FastifyInstance, ctx: Ctx) {
   const r = app.withTypeProvider<ZodTypeProvider>();
   r.addHook('onRequest', requireUser(ctx));
+
+  /** App with the settlement that new payments would actually use (without failing when none). */
+  async function publicApp(a: App, owner?: User) {
+    owner ??= (await ctx.db.select().from(users).where(eq(users.id, a.ownerId)))[0];
+    const cfg = settleConfig(a, owner);
+    const wallet = cfg?.settleAddress ? null : pickPlatformWallet(await listPlatformWallets(ctx.db), cfg?.settleCoin, cfg?.settleNetwork);
+    const effective = cfg?.settleAddress
+      ? { coin: cfg.settleCoin!, network: cfg.settleNetwork!, address: cfg.settleAddress, custodial: false }
+      : wallet && { coin: wallet.coin, network: wallet.network, address: null, custodial: true };
+    return {
+      id: a.id,
+      name: a.name,
+      webhook_url: a.webhookUrl,
+      settle_coin: a.settleCoin,
+      settle_network: a.settleNetwork,
+      settle_address: a.settleAddress,
+      settle_memo: a.settleMemo,
+      uses_account_settlement: !a.settleCoin,
+      settlement: effective ?? null,
+      underpay_tolerance_bps: a.underpayTolBps,
+      created_at: a.createdAt.toISOString(),
+    };
+  }
 
   const ownedAppIds = async (user: User) =>
     (await ctx.db.select({ id: apps.id }).from(apps).where(eq(apps.ownerId, user.id))).map((a) => a.id);
@@ -77,7 +98,7 @@ export async function dashboardRoutes(app: FastifyInstance, ctx: Ctx) {
 
   r.get('/apps', async (req) => {
     const rows = await ctx.db.select().from(apps).where(eq(apps.ownerId, req.user!.id)).orderBy(desc(apps.createdAt));
-    return { data: rows.map(publicApp) };
+    return { data: await Promise.all(rows.map((a) => publicApp(a, req.user!))) };
   });
 
   r.post(
@@ -94,13 +115,10 @@ export async function dashboardRoutes(app: FastifyInstance, ctx: Ctx) {
           name: b.name,
           webhookUrl: b.webhook_url || null,
           webhookSecretEnc: ctx.encryptor.encrypt(generateWebhookSecret()),
-          settleCoin: b.settle_coin,
-          settleNetwork: b.settle_network,
-          settleAddress: b.settle_address,
-          settleMemo: b.settle_memo || null,
+          ...settleColumns(b),
         })
         .returning();
-      return reply.status(201).send(publicApp(row!));
+      return reply.status(201).send(await publicApp(row!, req.user!));
     },
   );
 
@@ -131,16 +149,75 @@ export async function dashboardRoutes(app: FastifyInstance, ctx: Ctx) {
           ...(b.name !== undefined && { name: b.name }),
           ...(b.webhook_url !== undefined && { webhookUrl: b.webhook_url || null }),
           ...(b.underpay_tolerance_bps !== undefined && { underpayTolBps: b.underpay_tolerance_bps }),
-          ...(b.settle_coin !== undefined && { settleCoin: b.settle_coin }),
-          ...(b.settle_network !== undefined && { settleNetwork: b.settle_network }),
-          ...(b.settle_address !== undefined && { settleAddress: b.settle_address }),
-          ...(b.settle_memo !== undefined && { settleMemo: b.settle_memo || null }),
+          ...(b.settle_coin !== undefined && settleColumns(b)),
           updatedAt: new Date(),
         })
         .where(eq(apps.id, a.id))
         .returning();
       return publicApp(row!);
     },
+  );
+
+  // ---- Account wallet: default payout for all apps, balances held in platform wallets ----
+
+  const accountWallet = async (u: User) => ({
+    settle_coin: u.settleCoin,
+    settle_network: u.settleNetwork,
+    settle_address: u.settleAddress,
+    settle_memo: u.settleMemo,
+    // Tokens the platform can hold for you when you have no address; others fall back to the default.
+    platform_assets: (await listPlatformWallets(ctx.db)).map((w) => ({ coin: w.coin, network: w.network, default: w.isDefault })),
+  });
+
+  r.get('/wallet', async (req) => accountWallet(req.user!));
+
+  r.put('/wallet', { schema: { body: z.object(settlement) } }, async (req) => {
+    const [row] = await ctx.db.update(users).set(settleColumns(req.body)).where(eq(users.id, req.user!.id)).returning();
+    return accountWallet(row!);
+  });
+
+  r.get('/balances', { schema: { querystring: z.object({ mode: modeParam }) } }, async (req) => ({
+    data: await balancesFor(ctx.db, req.user!.id, req.query.mode),
+  }));
+
+  r.get('/withdrawals', { schema: { querystring: z.object({ mode: modeParam }) } }, async (req) => ({
+    data: (await listWithdrawals(ctx.db, { userId: req.user!.id, mode: req.query.mode })).map(publicWithdrawal),
+  }));
+
+  r.post(
+    '/withdrawals',
+    {
+      schema: {
+        body: z.object({
+          mode: z.enum(['live', 'test']),
+          coin: coinCode,
+          network: networkId,
+          amount: decimalString,
+          to_coin: coinCode.optional(),
+          to_network: networkId.optional(),
+          to_address: cryptoAddress,
+          to_memo: memo.nullish(),
+        }),
+      },
+    },
+    async (req, reply) => {
+      const b = req.body;
+      const w = await requestWithdrawal(ctx, req.user!.id, {
+        mode: b.mode === 'live' ? 'LIVE' : 'TEST',
+        coin: b.coin,
+        network: b.network,
+        amount: b.amount,
+        toCoin: b.to_coin ?? b.coin,
+        toNetwork: b.to_network ?? b.network,
+        toAddress: b.to_address,
+        toMemo: b.to_memo || null,
+      });
+      return reply.status(201).send(publicWithdrawal(w));
+    },
+  );
+
+  r.post('/withdrawals/:id/cancel', { schema: { params: z.object({ id: z.string().max(64) }) } }, async (req) =>
+    publicWithdrawal(await closeWithdrawal(ctx, req.params.id, 'CANCELED', { userId: req.user!.id })),
   );
 
   r.get('/apps/:appId/webhook-secret', { schema: { params: appParams } }, async (req) => {

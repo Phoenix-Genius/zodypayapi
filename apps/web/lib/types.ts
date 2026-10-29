@@ -36,6 +36,7 @@ export interface Payment {
     network: string;
     address: string;
     memo: string | null;
+    custodial: boolean;
     expected_amount: string;
     received_amount: string | null;
     tx_hash: string | null;
@@ -73,11 +74,60 @@ export interface AppInfo {
   id: string;
   name: string;
   webhook_url: string | null;
-  settle_coin: string;
-  settle_network: string;
-  settle_address: string;
+  settle_coin: string | null;
+  settle_network: string | null;
+  settle_address: string | null;
   settle_memo: string | null;
+  uses_account_settlement: boolean;
+  /** What new payments actually use; null when nothing (not even a platform wallet) is configured. */
+  settlement: { coin: string; network: string; address: string | null; custodial: boolean } | null;
   underpay_tolerance_bps: number;
+  created_at: string;
+}
+
+export interface AccountWallet {
+  settle_coin: string | null;
+  settle_network: string | null;
+  settle_address: string | null;
+  settle_memo: string | null;
+  platform_assets: { coin: string; network: string; default: boolean }[];
+}
+
+export interface Balance {
+  coin: string;
+  network: string;
+  available: string;
+  pending_withdrawal: string;
+}
+
+export interface Withdrawal {
+  id: string;
+  livemode: boolean;
+  status: 'requested' | 'completed' | 'rejected' | 'canceled';
+  coin: string;
+  network: string;
+  amount: string;
+  to_coin: string;
+  to_network: string;
+  to_address: string;
+  to_memo: string | null;
+  tx_hash: string | null;
+  note: string | null;
+  processed_at: string | null;
+  created_at: string;
+  user_email?: string | null;
+}
+
+export interface PlatformWallet {
+  id: string;
+  coin: string;
+  network: string;
+  address: string;
+  memo: string | null;
+  phrase_hint: string | null;
+  source: 'phrase' | 'generated' | 'manual';
+  secret_id: string | null;
+  default: boolean;
   created_at: string;
 }
 

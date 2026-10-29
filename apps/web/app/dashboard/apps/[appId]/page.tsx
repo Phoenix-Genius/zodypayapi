@@ -1,11 +1,13 @@
 'use client';
 
+import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
 import { useSession } from '@/components/app-shell';
 import { DeliveriesTable } from '@/components/deliveries-table';
 import { PaymentsTable } from '@/components/payments-table';
-import { SettlementFields, type SettlementValue } from '@/components/settlement-fields';
+import { AppSettlement, settlementBody } from '@/components/app-settlement';
+import type { SettlementValue } from '@/components/settlement-fields';
 import { StatsPanel } from '@/components/stats';
 import { Alert, Button, Card, CopyButton, Empty, Field, Input, PageHeader, Select, Spinner, Tabs } from '@/components/ui';
 import { api, useApi } from '@/lib/api';
@@ -67,7 +69,19 @@ function OverviewTab({ app }: { app: AppInfo }) {
           <li>Fulfil orders on <code className="font-mono">payment.paid</code>.</li>
         </ol>
         <p className="mt-4 text-sm text-muted">
-          Payouts go to <span className="font-mono text-text">{app.settle_address}</span> in {app.settle_coin} on {app.settle_network}.
+          {!app.settlement ? (
+            <>No payout wallet is set up yet. Add one on the <Link href="/dashboard/wallet" className="text-brand hover:underline">Wallet</Link> page.</>
+          ) : app.settlement.custodial ? (
+            <>
+              Payouts are received in {app.settlement.coin} on {app.settlement.network} and added to your{' '}
+              <Link href="/dashboard/wallet" className="text-brand hover:underline">ZodyPay balance</Link>.
+            </>
+          ) : (
+            <>
+              Payouts go to <span className="font-mono text-text">{app.settlement.address}</span> in {app.settlement.coin} on {app.settlement.network}.
+            </>
+          )}
+          {app.uses_account_settlement && ' (account default)'}
         </p>
       </Card>
     </div>
@@ -327,10 +341,11 @@ function WebhooksTab({ app, onSaved }: { app: AppInfo; onSaved: () => void }) {
 function SettingsTab({ app, onSaved }: { app: AppInfo; onSaved: () => void }) {
   const [name, setName] = useState(app.name);
   const [tolerance, setTolerance] = useState(String(app.underpay_tolerance_bps));
+  const [inherit, setInherit] = useState(app.uses_account_settlement);
   const [settle, setSettle] = useState<SettlementValue>({
-    settle_coin: app.settle_coin,
-    settle_network: app.settle_network,
-    settle_address: app.settle_address,
+    settle_coin: app.settle_coin ?? app.settlement?.coin ?? 'USDC',
+    settle_network: app.settle_network ?? app.settlement?.network ?? 'base',
+    settle_address: app.settle_address ?? '',
     settle_memo: app.settle_memo ?? '',
   });
   const [msg, setMsg] = useState<{ tone: 'success' | 'danger'; text: string } | null>(null);
@@ -344,7 +359,7 @@ function SettingsTab({ app, onSaved }: { app: AppInfo; onSaved: () => void }) {
     try {
       await api(`/dashboard/apps/${app.id}`, {
         method: 'PATCH',
-        body: { name, underpay_tolerance_bps: Number(tolerance), ...settle, settle_memo: settle.settle_memo || null },
+        body: { name, underpay_tolerance_bps: Number(tolerance), ...settlementBody(inherit, settle) },
       });
       setMsg({ tone: 'success', text: 'Settings saved. New payments use the updated settlement; existing ones are unchanged.' });
       onSaved();
@@ -362,7 +377,7 @@ function SettingsTab({ app, onSaved }: { app: AppInfo; onSaved: () => void }) {
         <Field label="Name">
           <Input required value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-        <SettlementFields value={settle} onChange={setSettle} />
+        <AppSettlement inherit={inherit} onInherit={setInherit} value={settle} onChange={setSettle} />
         <Field label="Underpayment tolerance (basis points)" hint="Payments within this margin count as fully paid. 50 = 0.5%. Max 500.">
           <Input type="number" min={0} max={500} value={tolerance} onChange={(e) => setTolerance(e.target.value)} />
         </Field>

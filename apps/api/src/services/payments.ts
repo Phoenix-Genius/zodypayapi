@@ -18,7 +18,9 @@ import { newId } from '../lib/ids.js';
 import { Decimal, fmt, minAcceptable } from '../lib/money.js';
 import { explorerTxUrl } from '../providers/networks.js';
 import type { SwapState } from '../providers/types.js';
+import { creditPayment } from './balances.js';
 import { computeSettleAmount } from './pricing.js';
+import { resolveSettlement } from './settlement.js';
 
 export const TERMINAL_SWAP: SwapStatus[] = ['SETTLED', 'REFUNDED', 'EXPIRED', 'FAILED'];
 
@@ -40,10 +42,11 @@ export async function createPayment(
   input: CreatePaymentInput,
   db: DB | Tx = ctx.db,
 ): Promise<Payment> {
+  const settle = await resolveSettlement(ctx, app, db);
   const settleExpected = await computeSettleAmount(ctx, {
     amount: input.amount,
     currency: input.currency,
-    settleCoin: app.settleCoin,
+    settleCoin: settle.coin,
     mode,
   });
   const ttl = input.expiresInMinutes ?? ctx.config.PAYMENT_TTL_MINUTES;
@@ -57,10 +60,11 @@ export async function createPayment(
       amount: input.amount,
       currency: input.currency,
       description: input.description ?? null,
-      settleCoin: app.settleCoin,
-      settleNetwork: app.settleNetwork,
-      settleAddress: app.settleAddress,
-      settleMemo: app.settleMemo,
+      settleCoin: settle.coin,
+      settleNetwork: settle.network,
+      settleAddress: settle.address,
+      settleMemo: settle.memo,
+      custodial: settle.custodial,
       settleExpected,
       underpayTolBps: app.underpayTolBps,
       successUrl: input.successUrl ?? null,
@@ -114,6 +118,7 @@ export function publicPayment(ctx: Ctx, p: Payment, latestSwap?: Swap | null) {
       network: p.settleNetwork,
       address: p.settleAddress,
       memo: p.settleMemo,
+      custodial: p.custodial,
       expected_amount: fmt(p.settleExpected),
       received_amount: num(p.settleReceived),
       tx_hash: latestSwap?.settleTxHash ?? null,
@@ -221,7 +226,10 @@ export async function applySwapState(ctx: Ctx, swapId: string, state: SwapState)
           full ? 'PAID' : 'UNDERPAID',
           { settleReceived: fmt(received), paidAt: new Date() },
         );
-        if (p) await emitEvent(ctx, tx, p, full ? 'payment.paid' : 'payment.underpaid', updated);
+        if (p) {
+          await creditPayment(tx, p);
+          await emitEvent(ctx, tx, p, full ? 'payment.paid' : 'payment.underpaid', updated);
+        }
         break;
       }
       case 'REFUNDED': {

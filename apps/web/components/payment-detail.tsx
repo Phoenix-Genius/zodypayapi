@@ -71,7 +71,13 @@ export function PaymentDetailView({ path, backHref, appId, admin }: { path: stri
               ['Asset', `${p.settlement.coin} on ${p.settlement.network}`],
               ['Expected', `${formatAmount(p.settlement.expected_amount)} ${p.settlement.coin}`],
               ['Received', p.settlement.received_amount ? `${formatAmount(p.settlement.received_amount)} ${p.settlement.coin}` : '—'],
-              ['Address', <span key="a" className="font-mono text-xs">{p.settlement.address}</span>],
+              [
+                'Address',
+                <span key="a" className="font-mono text-xs">
+                  {p.settlement.address}
+                  {p.settlement.custodial && <span className="ml-2 font-sans text-muted">(ZodyPay wallet, credited to balance)</span>}
+                </span>,
+              ],
               ['Payout tx', p.settlement.tx_hash ? ext(p.settlement.tx_url, p.settlement.tx_hash) : '—'],
             ]}
           />

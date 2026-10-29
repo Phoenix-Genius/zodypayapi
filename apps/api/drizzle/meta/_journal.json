@@ -8,6 +8,34 @@
       "when": 1793026493055,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1793271125703,
+      "tag": "0001_wallets",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1793272456682,
+      "tag": "0002_wallet_phrase_hint",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1793273739128,
+      "tag": "0003_wallet_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1793273930173,
+      "tag": "0004_wallet_secrets",
+      "breakpoints": true
     }
   ]
 }

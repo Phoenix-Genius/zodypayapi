@@ -112,6 +112,9 @@ const STATUS_STYLES: Record<string, string> = {
   expired: 'bg-surface-2 text-muted',
   canceled: 'bg-surface-2 text-muted',
   failed: 'bg-danger-soft text-danger',
+  requested: 'bg-warning-soft text-warning',
+  completed: 'bg-success-soft text-success',
+  rejected: 'bg-danger-soft text-danger',
 };
 
 export function StatusBadge({ status }: { status: string }) {

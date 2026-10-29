@@ -53,7 +53,7 @@ export function CoinIcon({ coin, network, size = 36 }: { coin: string; network: 
           width={size}
           height={size}
           onError={() => setMissing(true)}
-          className="h-full w-full rounded-full bg-white p-1 ring-1 ring-border"
+          className={`h-full w-full rounded-full bg-white ring-1 ring-border ${size < 24 ? 'p-px' : 'p-1'}`}
         />
       )}
       <NetworkLogo network={network} size={Math.round(size * 0.45)} className="absolute -bottom-0.5 -right-0.5 ring-2 ring-surface" />

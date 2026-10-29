@@ -4,11 +4,27 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { requireUser } from '../auth.js';
 import type { Ctx } from '../context.js';
-import { apps, payments, providerConfigs, swaps, users, webhookDeliveries } from '../db/schema.js';
-import { badRequest, likePattern, notFound } from '../lib/errors.js';
-import { modeParam } from '../lib/validation.js';
+import {
+  apps,
+  ledgerEntries,
+  payments,
+  platformWallets,
+  providerConfigs,
+  swaps,
+  users,
+  walletSecrets,
+  webhookDeliveries,
+  WITHDRAWAL_STATUSES,
+} from '../db/schema.js';
+import { verifyPassword } from '../lib/crypto.js';
+import { AppError, badRequest, isUniqueViolation, likePattern, notFound } from '../lib/errors.js';
+import { newId } from '../lib/ids.js';
+import { Decimal, fmt } from '../lib/money.js';
+import { coinCode, cryptoAddress, memo, modeParam, networkId } from '../lib/validation.js';
+import { closeWithdrawal, listWithdrawals, publicWithdrawal } from '../services/balances.js';
 import { pollSwap } from '../services/payments.js';
 import { getCatalog, setProviderConfig } from '../services/providers.js';
+import { listPlatformWallets } from '../services/settlement.js';
 import { publicUser } from './auth.js';
 import { PAYMENT_STATUSES, listPayments, paymentDetail, publicDelivery } from './shared.js';
 
@@ -137,7 +153,7 @@ export async function adminRoutes(app: FastifyInstance, ctx: Ctx) {
         id: a.id,
         name: a.name,
         owner,
-        settle: `${a.settleCoin}/${a.settleNetwork}`,
+        settle: a.settleCoin ? `${a.settleCoin}/${a.settleNetwork}${a.settleAddress ? '' : ' (platform wallet)'}` : 'account default',
         webhook_url: a.webhookUrl,
         created_at: a.createdAt.toISOString(),
       })),
@@ -214,5 +230,206 @@ export async function adminRoutes(app: FastifyInstance, ctx: Ctx) {
         .limit(100);
       return { data: rows.map(publicDelivery) };
     },
+  );
+
+  // ---- Platform wallets and merchant balances (custodial payouts) ----
+
+  const publicWallet = (w: typeof platformWallets.$inferSelect) => ({
+    id: w.id,
+    coin: w.coin,
+    network: w.network,
+    address: w.address,
+    memo: w.memo,
+    phrase_hint: w.phraseHint,
+    source: w.source,
+    secret_id: w.secretId,
+    default: w.isDefault,
+    created_at: w.createdAt.toISOString(),
+  });
+
+  /** Keeps exactly one default wallet whenever any wallet exists. */
+  async function ensureDefault(preferId?: string) {
+    const all = await listPlatformWallets(ctx.db);
+    const want = preferId ?? all.find((w) => w.isDefault)?.id ?? all[0]?.id;
+    if (!want) return;
+    for (const w of all) {
+      if (w.isDefault !== (w.id === want)) await ctx.db.update(platformWallets).set({ isDefault: w.id === want }).where(eq(platformWallets.id, w.id));
+    }
+  }
+
+  r.get('/wallets', async () => ({ data: (await listPlatformWallets(ctx.db)).map(publicWallet) }));
+
+  r.post(
+    '/wallets',
+    { schema: { body: z.object({ coin: coinCode, network: networkId, address: cryptoAddress, memo: memo.nullish(), default: z.boolean().optional() }) } },
+    async (req, reply) => {
+      const id = newId('pw', 16);
+      try {
+        await ctx.db.insert(platformWallets).values({ id, coin: req.body.coin, network: req.body.network, address: req.body.address, memo: req.body.memo || null });
+      } catch (err) {
+        if (isUniqueViolation(err)) throw badRequest(`A platform wallet for ${req.body.coin} on ${req.body.network} already exists`);
+        throw err;
+      }
+      await ensureDefault(req.body.default ? id : undefined);
+      return reply.status(201).send({ data: (await listPlatformWallets(ctx.db)).map(publicWallet) });
+    },
+  );
+
+  /** Adds or replaces many wallets at once, e.g. every address derived from one recovery phrase. */
+  r.post(
+    '/wallets/bulk',
+    {
+      schema: {
+        body: z.object({
+          wallets: z.array(z.object({ coin: coinCode, network: networkId, address: cryptoAddress })).min(1).max(500),
+          default: z.object({ coin: coinCode, network: networkId }).optional(),
+          /** First word of the source phrase, shown masked so you know which backup a wallet needs. */
+          phrase_hint: z.string().regex(/^[a-z]{3,8}$/).optional(),
+          /** `phrase`: the main phrase; a new one replaces every wallet from the previous one. */
+          source: z.enum(['phrase', 'generated', 'manual']).default('manual'),
+          /** Phrase or Monero keys encrypted in the browser with the admin's password; stored as-is. */
+          secret: z
+            .object({
+              kind: z.enum(['phrase', 'monero']),
+              ciphertext: z.object({
+                v: z.literal(1),
+                salt: z.string().max(64),
+                iv: z.string().max(64),
+                ct: z.string().max(4096),
+                iter: z.number().int().min(100_000).max(10_000_000),
+              }),
+            })
+            .optional(),
+          /** Required with `secret`: proves the ciphertext is encrypted with the password that can open it later. */
+          password: z.string().max(200).optional(),
+        }),
+      },
+      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+    },
+    async (req) => {
+      const { source, secret } = req.body;
+      const phraseHint = source === 'manual' ? null : (req.body.phrase_hint ?? null);
+      if (secret && !(req.body.password && (await verifyPassword(req.body.password, req.user!.passwordHash)))) {
+        throw new AppError(403, 'wrong_password', 'Wrong password');
+      }
+      await ctx.db.transaction(async (tx) => {
+        let secretId: string | null = null;
+        if (secret) {
+          secretId = newId('sec', 16);
+          await tx.insert(walletSecrets).values({ id: secretId, kind: secret.kind, hint: phraseHint, userId: req.user!.id, ciphertext: secret.ciphertext });
+        }
+        // In-flight payments snapshot their address, so dropping old wallets never redirects them.
+        // Old secrets are kept: funds may still sit at the old addresses.
+        if (source === 'phrase') await tx.delete(platformWallets).where(eq(platformWallets.source, 'phrase'));
+        for (const w of req.body.wallets) {
+          const set = { address: w.address, memo: null, phraseHint, source, secretId };
+          await tx
+            .insert(platformWallets)
+            .values({ id: newId('pw', 16), coin: w.coin, network: w.network, ...set })
+            .onConflictDoUpdate({ target: [platformWallets.coin, platformWallets.network], set });
+        }
+      });
+      const all = await listPlatformWallets(ctx.db);
+      const d = req.body.default;
+      await ensureDefault(d ? all.find((w) => w.coin === d.coin && w.network === d.network)?.id : undefined);
+      return { data: (await listPlatformWallets(ctx.db)).map(publicWallet) };
+    },
+  );
+
+  r.patch(
+    '/wallets/:id',
+    {
+      schema: {
+        params: z.object({ id: z.string().max(64) }),
+        body: z.object({ address: cryptoAddress.optional(), memo: memo.nullish(), default: z.literal(true).optional() }),
+      },
+    },
+    async (req) => {
+      const changes = {
+        ...(req.body.address !== undefined && { address: req.body.address, phraseHint: null, source: 'manual' as const, secretId: null }),
+        ...(req.body.memo !== undefined && { memo: req.body.memo || null }),
+      };
+      // "Make default" alone has nothing to update on the row itself.
+      const [row] = Object.keys(changes).length
+        ? await ctx.db.update(platformWallets).set(changes).where(eq(platformWallets.id, req.params.id)).returning()
+        : await ctx.db.select().from(platformWallets).where(eq(platformWallets.id, req.params.id));
+      if (!row) throw notFound('Wallet');
+      if (req.body.default) await ensureDefault(row.id);
+      return { data: (await listPlatformWallets(ctx.db)).map(publicWallet) };
+    },
+  );
+
+  r.delete('/wallets/:id', { schema: { params: z.object({ id: z.string().max(64) }) } }, async (req) => {
+    // In-flight payments snapshot the address, so removing a wallet never redirects them.
+    const res = await ctx.db.delete(platformWallets).where(eq(platformWallets.id, req.params.id)).returning({ id: platformWallets.id });
+    if (!res.length) throw notFound('Wallet');
+    await ensureDefault();
+    return { data: (await listPlatformWallets(ctx.db)).map(publicWallet) };
+  });
+
+  /** Encrypted backups, newest first; `in_use` = some wallet still points at it. */
+  r.get('/wallet-secrets', async (req) => {
+    const [rows, used] = await Promise.all([
+      ctx.db.select().from(walletSecrets).where(eq(walletSecrets.userId, req.user!.id)).orderBy(desc(walletSecrets.createdAt)),
+      ctx.db.select({ id: platformWallets.secretId }).from(platformWallets),
+    ]);
+    const inUse = new Set(used.map((u) => u.id));
+    return { data: rows.map((x) => ({ id: x.id, kind: x.kind, hint: x.hint, in_use: inUse.has(x.id), created_at: x.createdAt.toISOString() })) };
+  });
+
+  /** Returns the ciphertext after a password check; decryption happens in the browser. */
+  r.post(
+    '/wallet-secrets/:id/reveal',
+    {
+      schema: { params: z.object({ id: z.string().max(64) }), body: z.object({ password: z.string().min(1).max(200) }) },
+      config: { rateLimit: { max: 5, timeWindow: '1 minute' } },
+    },
+    async (req) => {
+      if (!(await verifyPassword(req.body.password, req.user!.passwordHash))) throw new AppError(403, 'wrong_password', 'Wrong password');
+      const [row] = await ctx.db.select().from(walletSecrets).where(and(eq(walletSecrets.id, req.params.id), eq(walletSecrets.userId, req.user!.id)));
+      if (!row) throw notFound('Backup (it was saved by another admin, whose password encrypts it)');
+      ctx.log.info({ secret: row.id, user: req.user!.id }, 'wallet secret revealed');
+      return { kind: row.kind, hint: row.hint, ciphertext: row.ciphertext };
+    },
+  );
+
+  /** What the platform owes merchants, per mode and asset. */
+  r.get('/liabilities', async () => {
+    const rows = await ctx.db
+      .select({ mode: ledgerEntries.mode, coin: ledgerEntries.coin, network: ledgerEntries.network, amount: ledgerEntries.amount })
+      .from(ledgerEntries);
+    const sums = new Map<string, { mode: string; coin: string; network: string; amount: Decimal }>();
+    for (const r of rows) {
+      const k = `${r.mode}:${r.coin}:${r.network}`;
+      const s = sums.get(k) ?? { mode: r.mode.toLowerCase(), coin: r.coin, network: r.network, amount: new Decimal(0) };
+      s.amount = s.amount.add(r.amount);
+      sums.set(k, s);
+    }
+    return { data: [...sums.values()].map((s) => ({ ...s, amount: fmt(s.amount) })) };
+  });
+
+  r.get(
+    '/withdrawals',
+    { schema: { querystring: z.object({ status: z.enum(['requested', 'completed', 'rejected', 'canceled']).optional(), mode: modeParam.optional() }) } },
+    async (req) => {
+      const status = req.query.status?.toUpperCase() as (typeof WITHDRAWAL_STATUSES)[number] | undefined;
+      const rows = await listWithdrawals(ctx.db, { status, mode: req.query.mode });
+      const emails = new Map(
+        (await ctx.db.select({ id: users.id, email: users.email }).from(users).where(inArray(users.id, [...new Set(rows.map((w) => w.userId))]))).map((u) => [u.id, u.email]),
+      );
+      return { data: rows.map((w) => ({ ...publicWithdrawal(w), user_email: emails.get(w.userId) ?? null })) };
+    },
+  );
+
+  r.post(
+    '/withdrawals/:id/complete',
+    { schema: { params: z.object({ id: z.string().max(64) }), body: z.object({ tx_hash: z.string().trim().min(8).max(200), note: z.string().max(500).nullish() }) } },
+    async (req) => publicWithdrawal(await closeWithdrawal(ctx, req.params.id, 'COMPLETED', { txHash: req.body.tx_hash, note: req.body.note })),
+  );
+
+  r.post(
+    '/withdrawals/:id/reject',
+    { schema: { params: z.object({ id: z.string().max(64) }), body: z.object({ note: z.string().trim().min(1).max(500) }) } },
+    async (req) => publicWithdrawal(await closeWithdrawal(ctx, req.params.id, 'REJECTED', { note: req.body.note })),
   );
 }
