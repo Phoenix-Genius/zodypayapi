@@ -52,7 +52,7 @@ Set `REDIS_URL` to move background jobs out of the API process into a BullMQ wor
 ## Tests
 
 ```bash
-npm test          # 25 tests: full payment lifecycle on a temp SQLite DB + provider adapter contracts
+npm test          # 29 tests: full payment lifecycle on a temp SQLite DB + provider adapter contracts
 npm run typecheck
 ```
 
@@ -67,6 +67,66 @@ npm run typecheck
 For custodial payments, the settled amount is written to the merchant's ledger in the same transaction as the `paid`/`underpaid` transition. A withdrawal request debits the balance immediately (a reservation). The admin sends the funds, converting to the requested token if it differs, and records the tx hash. Rejected or canceled requests are credited back.
 
 Payment statuses: `pending → processing → paid | underpaid`, plus `expired`, `canceled`, `refunded` and `failed`. If a deposit arrives after expiry or cancellation and settles, the payment still moves to `paid`, because the merchant really did receive the funds.
+
+## Direct payments (no exchange)
+
+When the customer's coin matches a registered wallet, they pay that wallet directly: no exchange, no fees. The wallet is the merchant's own payout address for that coin, or for custodial merchants any platform wallet. These options are listed first at checkout as "Direct · no fee".
+
+Many payments share one address, so each direct payment asks for a slightly unique amount (e.g. `3.004817 USDT`). The offset is at most about 0.5%. A chain watcher (`services/direct.ts`, `direct/watchers.ts`) matches incoming transfers by exact amount. A transaction can only ever pay one payment, and late deposits are still matched for 24 hours. Direct payments are stored as swaps with `provider: "direct"`, so statuses, webhooks and balance credits work unchanged. A custodial direct payment is credited in the coin actually received.
+
+| Network | Coins | Source | Paid after |
+|---|---|---|---|
+| Ethereum, BSC, Polygon, Arbitrum, Optimism, Base, Avalanche | USDT, USDC (+DAI on Ethereum) | public RPC `eth_getLogs` | 3–30 confirmations |
+| same | ETH, BNB, POL, AVAX | Etherscan v2 (`ETHERSCAN_API_KEY` required) | same |
+| Tron | USDT (TRC-20), TRX | TronGrid | solidified block |
+| Bitcoin, Litecoin | BTC, LTC | mempool.space / litecoinspace.org | 1 / 2 confirmations |
+| Dogecoin | DOGE | BlockCypher (or Blockchair with a key) | 6 confirmations |
+| Bitcoin Cash | BCH | Blockchair (`BLOCKCHAIR_API_KEY` required) | 2 confirmations |
+| Solana | SOL, USDC, USDT | Solana RPC (finalized) | finalized |
+| XRP Ledger | XRP | XRPL JSON-RPC | validated ledger |
+
+Monero can't be watched without the private view key, so XMR still goes through the exchange. Token contracts are listed in `direct/assets.ts` and were checked on-chain (symbol and decimals); a wrong contract would mean deposits are never detected. Customers sending from an exchange must make sure the exact amount arrives. A mismatched amount isn't matched automatically.
+
+## Public exchange
+
+`/exchange` lets anyone swap crypto with no account. ZodyPay asks for no ID. Each provider's own terms still apply, and a provider can occasionally hold a swap for review. The customer enters the amount they send, and every active provider is asked for a fixed-rate quote for that exact amount. The API is under `/exchange/*` and the code is in `services/exchange.ts`.
+
+- **Rate:** quotes are ranked by what the customer receives. All provider and payout fees are included.
+- **Speed:** each provider's median time from deposit to payout over its last 50 completed ZodyPay exchanges. It needs at least 3 of them; until then the provider's own estimate is used (only ChangeNOW gives one).
+- **Recommended:** the best rate, unless the fastest quote pays at most 0.5% less.
+- **Chainflip** (no key, `CHAINFLIP_ENABLED`) is a decentralised AMM. Its deposit channels are opened through Chainflip's public backend via the official SDK, so no broker account is needed. It quotes float rates only, protected by a minimum price (the order is refunded if the price slips past it), so it requires a refund address. Assets: BTC, ETH, SOL, TRX, USDC and USDT on Ethereum, Arbitrum, Solana and Tron.
+- **Fixed or float:** fixed rates (the default) lock the payout. Float rates have lower fees, but the payout is only an estimate and is set when the deposit is exchanged. FixedFloat and ChangeNOW offer float; SideShift is fixed-only here for now.
+
+The customer can pick any quote. They then enter their payout address and an optional refund address, send coins to the provider's deposit address, and follow the order at `/exchange/<id>`. Status is polled from the provider (job `poll-exchanges`). ZodyPay never holds the funds. The unguessable order id is the only access to an order. When no live providers are configured, the exchange runs on the test mocks and says so on the page.
+
+### Wallet swaps (DEX)
+
+The **Wallet swap** tab swaps tokens on or between EVM chains (Ethereum, BSC, Polygon, Arbitrum, Optimism, Base, Avalanche) from the customer's own browser wallet. The wallet signs every step, so ZodyPay never holds funds. The code is in `dex/adapters.ts` and `services/dex.ts`, and the API is `/exchange/dex/*`.
+
+| Source | Key | How |
+|---|---|---|
+| Uniswap v3 | none | On-chain QuoterV2, then a SwapRouter02 transaction built by ZodyPay. Single pools and two-hop routes via the wrapped native coin; native coins in and out are wrapped and unwrapped in one transaction. |
+| LI.FI | optional `LIFI_API_KEY` | `/v1/quote`; it routes through 1inch, 0x, Sushi and others. It also supplies the token list and USD prices. |
+| KyberSwap | none | `/routes` then `/route/build` |
+| Velora (ParaSwap) | none | `/prices` then `/transactions` (Augustus v6.2) |
+| 0x | `ZEROX_API_KEY` | Swap API v2 (AllowanceHolder). Written from the docs and not yet run live. |
+| 1inch | `ONEINCH_API_KEY` | Swap API v6. Written from the docs and not yet run live. |
+| Relay | none | Cross-chain only. `/quote`; delivery tracked with `/intents/status/v2` |
+| deBridge | none | Cross-chain only (DLN). Charges a fixed native fee on top (for example 0.001 ETH), which is counted in the ranking and allowed in the value check up to $10 |
+
+**Native payouts.** THORChain and Maya pay out natively on chains with no EVM wallet. THORChain covers BTC, LTC, DOGE, BCH, XRP, Tron and ZEC, from Ethereum, BSC, Avalanche or Base. Maya covers BTC, DASH, ZEC and ADA, from Ethereum or Arbitrum. The customer enters the payout address, and the wallet calls the protocol router's `depositWithExpiry`. The memo carries that address and a minimum output (`liquidity_tolerance_bps`, so fees don't count against the slippage limit). The router must match the protocol's own `inbound_addresses` entry for an open chain. Nodes are set with `THORNODE_URL` and `MAYANODE_URL`.
+
+**Solana.** Choosing Solana as the network switches to a Jupiter panel with Phantom, Solflare or Backpack. The token list comes from LI.FI. Before the wallet signs, the Jupiter transaction must have the connected account as fee payer and must call Jupiter's program (`JUP6Lkb…`). Confirmation is read from `SOLANA_RPC_URL`.
+
+Cross-chain routes come from LI.FI, Relay and deBridge. They're ranked the same way and show an arrival estimate. After the source transaction confirms, the page polls `/exchange/dex/status` until the route reports delivery on the destination chain.
+
+Quotes are ranked by the USD value received minus the network fee, so a route that gives slightly more tokens but costs more gas can lose. Every built transaction is checked before it reaches the wallet:
+
+- it must go to the chosen provider's known router (the per-chain Uniswap router, LI.FI `0x1231DEB6…`, KyberSwap `0x6131B5fa…`, Velora `0x6a000f20…`, 0x AllowanceHolder, 1inch `0x11111112…`);
+- the approval target must be on the same list;
+- the attached value must be exactly the sell amount for native coins and zero otherwise.
+
+Approvals are for the exact amount, never unlimited. Uniswap transactions were checked with `eth_call` against Base mainnet state for single-hop, two-hop and token→native (unwrap) swaps.
 
 ## Project layout
 
@@ -114,8 +174,9 @@ The script parses the SVG strings without executing the package's code, and skip
 
 - **Provider adapters need live verification.** The SideShift adapter follows its official v2 docs (quotes with `settleAmount`, `/shifts/fixed`, status values). ChangeNOW (v2 fixed-rate *reverse* flow) and FixedFloat (v2 signed POST API) were written from their published v2 API shapes, because their official docs couldn't be fetched during development. Field names are kept inside each adapter file and the contracts are unit-tested, but confirm them against your partner docs before going live.
 - **Settlement isn't independently verified on-chain yet.** The provider's status plus the payout tx hash are trusted. Adding an RPC or explorer check is the next hardening step.
-- **Same-asset payments aren't supported.** For example, a customer paying USDC on Base to a merchant settling in USDC on Base. Swap providers can't do this, so the option is hidden at checkout. It needs xpub-derived deposit addresses.
-- **THORChain and LI.FI aren't integrated.** They need a connect-wallet checkout, because of THORChain memos and LI.FI's customer-signed transactions.
+- **Direct payments that don't match exactly aren't credited automatically.** Examples are a wrong amount, a split payment, or an exchange withdrawal that deducted its fee. The funds are in the wallet, but an admin has to reconcile them by hand. There's no admin action for this yet.
+- **Not wired in yet:** CoW Swap, cross-chain routes out of Solana, and a Solana token balance display. The hosted checkout still only uses deposit-address providers.
+- **Wallet swaps haven't been run end-to-end with a real wallet.** Quotes, transaction building and the router checks are tested, and Uniswap calldata was simulated on mainnet state. Do a small swap per provider before relying on it.
 - **SQLite means a single host.** Amounts are stored as exact decimal strings and summed with decimal.js, never in SQL. To scale out horizontally, move to Postgres.
 - **Withdrawals are paid out by hand.** The admin sends from the platform wallet (and swaps, if another token was requested) and records the tx hash. Platform wallet balances aren't checked on-chain against the ledger, so reconcile them regularly with **Admin → Wallets → Owed to merchants**.
 - Rate limits are in-memory per API instance. There's no email verification or password reset yet.

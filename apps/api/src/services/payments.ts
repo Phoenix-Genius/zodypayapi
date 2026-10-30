@@ -84,7 +84,9 @@ export function publicSwap(ctx: Ctx, s: Swap) {
   return {
     id: s.id,
     provider: s.provider,
-    provider_name: provider?.name ?? s.provider,
+    provider_name: s.provider === 'direct' ? 'Direct transfer' : (provider?.name ?? s.provider),
+    /** True when the customer pays the receiving wallet itself and must send the exact amount. */
+    direct: s.provider === 'direct',
     status: s.status.toLowerCase(),
     deposit_coin: s.depositCoin,
     deposit_network: s.depositNetwork,
@@ -197,7 +199,8 @@ export async function applySwapState(ctx: Ctx, swapId: string, state: SwapState)
         settleTxHash: state.settleTxHash ?? swap.settleTxHash,
         settledAmount: state.settledAmount ?? swap.settledAmount,
         raw: state.raw as object,
-        nextPollAt: terminal ? null : new Date(Date.now() + pollDelayMs(state.status)),
+        // Direct swaps are advanced by the chain scanner (services/direct.ts), not provider polling.
+        nextPollAt: terminal || swap.provider === 'direct' ? null : new Date(Date.now() + pollDelayMs(state.status)),
         updatedAt: new Date(),
       })
       .where(eq(swaps.id, swapId))
@@ -217,14 +220,26 @@ export async function applySwapState(ctx: Ctx, swapId: string, state: SwapState)
         const [current] = await tx.select().from(payments).where(eq(payments.id, paymentId));
         if (!current) return;
         const received = new Decimal(updated.settledAmount ?? updated.settleAmount);
-        const full = received.gte(minAcceptable(current.settleExpected, current.underpayTolBps));
+        // A direct payment settles in the coin and wallet the customer actually paid into.
+        const direct =
+          updated.provider === 'direct'
+            ? {
+                settleCoin: updated.depositCoin,
+                settleNetwork: updated.depositNetwork,
+                settleAddress: updated.depositAddress,
+                settleMemo: updated.depositMemo,
+                settleExpected: updated.settleAmount,
+              }
+            : {};
+        const expected = direct.settleExpected ?? current.settleExpected;
+        const full = received.gte(minAcceptable(expected, current.underpayTolBps));
         // Funds reached the merchant, so this wins over expired/canceled: report the truth.
         const p = await transition(
           tx,
           paymentId,
           ['PENDING', 'PROCESSING', 'EXPIRED', 'CANCELED', 'FAILED'],
           full ? 'PAID' : 'UNDERPAID',
-          { settleReceived: fmt(received), paidAt: new Date() },
+          { ...direct, settleReceived: fmt(received), paidAt: new Date() },
         );
         if (p) {
           await creditPayment(tx, p);

@@ -6,6 +6,9 @@ import { CoinIcon, NetworkBadge } from '@/components/network-badge';
 import { paymentUri, Qr } from '@/components/qr';
 import { Alert, Button, CopyButton, Input, Spinner, cx } from '@/components/ui';
 import { api, useApi } from '@/lib/api';
+import { assetItem } from '@/components/asset-picker';
+import { CoinList } from '@/components/coin-list';
+import { rememberAsset } from '@/lib/coin-rank';
 import { formatAmount, formatMoney, timeLeft } from '@/lib/format';
 import type { Asset, Swap } from '@/lib/types';
 
@@ -35,6 +38,7 @@ interface QuoteOption {
   settle_amount: string;
   rate: string;
   expires_at: string;
+  direct?: boolean;
 }
 
 const FINAL_OK = ['paid', 'underpaid'];
@@ -132,12 +136,10 @@ function Summary({ view }: { view: CheckoutView }) {
   );
 }
 
-const POPULAR = ['BTC', 'ETH', 'USDT', 'USDC', 'SOL', 'LTC', 'TRX', 'BNB', 'XMR', 'DOGE'];
 
 function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView; now: number; expiredQuote: boolean; onCreated: () => void }) {
-  const { data, error } = useApi<{ options: (Asset & { has_memo: boolean })[] }>(`/checkout/${view.id}/options`);
-  const [q, setQ] = useState('');
-  const [selected, setSelected] = useState<Asset | null>(null);
+  const { data, error } = useApi<{ options: (Asset & { has_memo: boolean; direct?: boolean })[] }>(`/checkout/${view.id}/options`);
+  const [selected, setSelected] = useState<(Asset & { direct?: boolean }) | null>(null);
   const [quotes, setQuotes] = useState<{ quotes: QuoteOption[]; compared: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -145,14 +147,22 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
   const [refund, setRefund] = useState('');
   const [showRefund, setShowRefund] = useState(false);
 
-  const options = useMemo(() => {
-    const term = q.trim().toLowerCase();
-    return [...(data?.options ?? [])]
-      .filter((o) => !term || `${o.coin} ${o.name} ${o.network_name}`.toLowerCase().includes(term))
-      .sort((a, b) => (POPULAR.indexOf(a.coin) + 1 || 99) - (POPULAR.indexOf(b.coin) + 1 || 99) || a.coin.localeCompare(b.coin));
-  }, [data, q]);
+  const items = useMemo(
+    () =>
+      (data?.options ?? []).map((o) => ({
+        ...assetItem(o),
+        tag: o.direct ? <span className="shrink-0 rounded-full bg-success-soft px-2 py-0.5 text-[10px] font-semibold text-success">Direct · no fee</span> : undefined,
+      })),
+    [data],
+  );
+  // Direct (no-fee) options get their own section on top.
+  const pinned = useMemo(
+    () => ({ title: 'Pay directly · no fee', keys: (data?.options ?? []).filter((o) => o.direct).map((o) => `${o.coin}:${o.network}`) }),
+    [data],
+  );
 
   async function pick(a: Asset) {
+    rememberAsset(a);
     setSelected(a);
     setQuotes(null);
     setErr(null);
@@ -189,18 +199,21 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
         <button onClick={() => setSelected(null)} className="text-sm text-muted hover:text-text">
           ← Choose another coin
         </button>
-        <div>
-          <p className="text-sm text-muted">Pay with</p>
-          <p className="text-lg font-semibold">
-            <span className="inline-flex items-center gap-1.5">
-              {selected.coin} <NetworkBadge network={selected.network} />
-            </span>{' '}
-            <span className="font-normal text-muted">on {selected.network_name}</span>
-          </p>
+        <div className="flex items-center gap-3">
+          <CoinIcon coin={selected.coin} network={selected.network} size={40} />
+          <div>
+            <p className="text-sm text-muted">Pay with</p>
+            <p className="text-lg font-semibold">
+              <span className="inline-flex items-center gap-1.5">
+                {selected.coin} <NetworkBadge network={selected.network} />
+              </span>{' '}
+              <span className="font-normal text-muted">on {selected.network_name}</span>
+            </p>
+          </div>
         </div>
         {loading && (
           <div className="flex items-center gap-3 rounded-xl bg-surface-2 p-4 text-sm text-muted">
-            <Spinner className="h-4 w-4" /> Comparing exchange rates…
+            <Spinner className="h-4 w-4" /> {selected.direct ? 'Preparing your payment…' : 'Comparing exchange rates…'}
           </div>
         )}
         {err && <Alert>{err}</Alert>}
@@ -210,20 +223,32 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
             <div className="rounded-xl border border-brand/30 bg-brand-soft/40 p-4">
               <div className="flex items-baseline justify-between gap-3">
                 <span className="text-sm text-muted">You send</span>
-                <span className="text-right text-xl font-semibold tabular-nums">
+                <span className="inline-flex items-center gap-2 text-right text-xl font-semibold tabular-nums">
+                  <CoinIcon coin={best.deposit_coin} network={best.deposit_network} size={22} />
                   {formatAmount(best.deposit_amount)} {best.deposit_coin}
                 </span>
               </div>
-              <div className="mt-2 flex items-baseline justify-between gap-3 text-sm">
-                <span className="text-muted">Merchant receives</span>
-                <span className="tabular-nums">
-                  {formatAmount(best.settle_amount, 6)} {view.settlement.coin}
-                </span>
-              </div>
-              <p className="mt-3 text-xs text-muted">
-                Best rate of {quotes.compared} provider{quotes.compared === 1 ? '' : 's'} · via {best.provider_name} · exchange and payout fees included
-                {!bestExpired && ` · locked for ${timeLeft(best.expires_at, now)}`}
-              </p>
+              {best.direct ? (
+                <p className="mt-3 text-xs text-muted">
+                  Direct transfer to {view.merchant_name} · no exchange, no fees · send this exact amount (the last digits identify
+                  your payment)
+                </p>
+              ) : (
+                <>
+                  <div className="mt-2 flex items-baseline justify-between gap-3 text-sm">
+                    <span className="text-muted">Merchant receives</span>
+                    <span className="inline-flex items-center gap-1.5 tabular-nums">
+                      <CoinIcon coin={view.settlement.coin} network={view.settlement.network} size={16} />
+                      {formatAmount(best.settle_amount, 6)} {view.settlement.coin}
+                    </span>
+                  </div>
+                  <p className="mt-3 text-xs text-muted">
+                    Best rate of {quotes.compared} provider{quotes.compared === 1 ? '' : 's'} · via {best.provider_name} · exchange and payout fees
+                    included
+                    {!bestExpired && ` · locked for ${timeLeft(best.expires_at, now)}`}
+                  </p>
+                </>
+              )}
             </div>
             {quotes.quotes.length > 1 && (
               <details className="text-sm">
@@ -240,7 +265,7 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
                 </ul>
               </details>
             )}
-            {showRefund ? (
+            {best.direct ? null : showRefund ? (
               <label className="block space-y-1.5">
                 <span className="text-sm font-medium">Refund address ({selected.coin} on {selected.network_name})</span>
                 <Input spellCheck={false} className="font-mono" value={refund} onChange={(e) => setRefund(e.target.value)} placeholder="Your wallet address" />
@@ -274,38 +299,26 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
         </div>
       )}
       <p className="mb-3 font-medium">Choose how to pay</p>
-      <Input placeholder="Search coins or networks" value={q} onChange={(e) => setQ(e.target.value)} />
-      <div className="mt-3 max-h-[360px] space-y-1 overflow-y-auto">
-        {!data && !error && (
-          <div className="flex justify-center p-8 text-muted">
-            <Spinner />
-          </div>
-        )}
-        {error && <Alert>{error.message}</Alert>}
-        {data && data.options.length === 0 && (
-          <p className="p-6 text-center text-sm text-muted">
-            No payment methods are available for this merchant right now. Please try again later.
-          </p>
-        )}
-        {data && data.options.length > 0 && options.length === 0 && <p className="p-6 text-center text-sm text-muted">No coins match.</p>}
-        {options.map((o) => (
-          <button
-            key={`${o.coin}:${o.network}`}
-            onClick={() => pick(o)}
-            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-surface-2"
-          >
-            <CoinIcon coin={o.coin} network={o.network} />
-            <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-1.5 font-medium">
-                {o.coin} <NetworkBadge network={o.network} title={o.network_name} />
-              </span>
-              <span className="block truncate text-xs text-muted">
-                {o.name} · {o.network_name}
-              </span>
-            </span>
-          </button>
-        ))}
-      </div>
+      {!data && !error && (
+        <div className="flex justify-center p-8 text-muted">
+          <Spinner />
+        </div>
+      )}
+      {error && <Alert>{error.message}</Alert>}
+      {data && data.options.length === 0 && (
+        <p className="p-6 text-center text-sm text-muted">No payment methods are available for this merchant right now. Please try again later.</p>
+      )}
+      {data && data.options.length > 0 && (
+        <CoinList
+          items={items}
+          pinned={pinned}
+          maxHeight="max-h-[400px]"
+          onPick={(i) => {
+            const o = data.options.find((x) => `${x.coin}:${x.network}` === i.key);
+            if (o) void pick(o);
+          }}
+        />
+      )}
       {view.cancel_url && (
         <a href={view.cancel_url} className="mt-4 block text-center text-sm text-muted hover:text-text">
           Cancel and return to {view.merchant_name}
@@ -321,7 +334,8 @@ function PayStep({ view, swap, now, onChange }: { view: CheckoutView; swap: Swap
   return (
     <div className="space-y-5 p-6">
       <div className="flex items-center justify-between">
-        <p className="flex items-center gap-1.5 font-medium">
+        <p className="flex items-center gap-2 font-medium">
+          <CoinIcon coin={swap.deposit_coin} network={swap.deposit_network} size={28} />
           Send {swap.deposit_coin} <NetworkBadge network={swap.deposit_network} />
         </p>
         <span className={cx('rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums', remaining < 120_000 ? 'bg-danger-soft text-danger' : 'bg-surface-2 text-muted')}>
@@ -344,17 +358,24 @@ function PayStep({ view, swap, now, onChange }: { view: CheckoutView; swap: Swap
         )}
       </div>
 
-      <p className="text-xs leading-5 text-muted">
-        Send the exact amount in a single transaction from a wallet you control. Your wallet&apos;s network fee is
-        extra. This page updates automatically.
-      </p>
+      {swap.direct ? (
+        <Alert tone="warning">
+          Send <strong>exactly {formatAmount(swap.deposit_amount, 18)} {swap.deposit_coin}</strong> in one transaction: the last digits identify
+          your payment. If you send from an exchange, make sure this exact amount arrives (add the withdrawal fee on top).
+        </Alert>
+      ) : (
+        <p className="text-xs leading-5 text-muted">
+          Send the exact amount in a single transaction from a wallet you control. Your wallet&apos;s network fee is
+          extra. This page updates automatically.
+        </p>
+      )}
 
-      <Timeline status={swap.status} />
+      <Timeline status={swap.status} direct={swap.direct} />
 
       <div className="flex items-center justify-between text-xs text-muted">
         <span>
-          Exchange by{' '}
-          {swap.tracking_url ? (
+          {swap.direct ? 'Direct transfer · no exchange' : 'Exchange by '}
+          {swap.direct ? null : swap.tracking_url ? (
             <a href={swap.tracking_url} target="_blank" rel="noreferrer" className="text-brand">
               {swap.provider_name}
             </a>
@@ -389,11 +410,13 @@ const STEPS = [
   { key: 'settled', label: 'Paid' },
 ];
 
-function Timeline({ status }: { status: string }) {
-  const idx = Math.max(0, STEPS.findIndex((s) => s.key === (status === 'on_hold' ? 'exchanging' : status)));
+function Timeline({ status, direct }: { status: string; direct?: boolean }) {
+  // Direct transfers have no exchange step.
+  const steps = direct ? STEPS.filter((s) => s.key !== 'exchanging') : STEPS;
+  const idx = Math.max(0, steps.findIndex((s) => s.key === (status === 'on_hold' ? 'exchanging' : status)));
   return (
     <ol className="space-y-2.5">
-      {STEPS.map((s, i) => (
+      {steps.map((s, i) => (
         <li key={s.key} className="flex items-center gap-3 text-sm">
           <span
             className={cx(
@@ -418,8 +441,9 @@ function Progress({ view, swap }: { view: CheckoutView; swap: Swap }) {
         <p className="font-medium">Payment received — processing</p>
       </div>
       <p className="text-sm text-muted">
-        We detected your {swap.deposit_coin} deposit. The exchange is completing; this usually takes a few minutes. You can
-        safely close this page.
+        {swap.direct
+          ? `We detected your ${swap.deposit_coin} payment and are waiting for blockchain confirmations. You can safely close this page.`
+          : `We detected your ${swap.deposit_coin} deposit. The exchange is completing; this usually takes a few minutes. You can safely close this page.`}
       </p>
       {swap.status === 'on_hold' && (
         <Alert tone="warning">
@@ -434,7 +458,7 @@ function Progress({ view, swap }: { view: CheckoutView; swap: Swap }) {
         </Alert>
       )}
       {swap.status === 'refunding' && <Alert tone="warning">The provider is refunding this deposit.</Alert>}
-      <Timeline status={swap.status} />
+      <Timeline status={swap.status} direct={swap.direct} />
       {swap.deposit_tx_url && (
         <a href={swap.deposit_tx_url} target="_blank" rel="noreferrer" className="block text-sm text-brand">
           View your transaction ↗

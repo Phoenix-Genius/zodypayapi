@@ -5,6 +5,7 @@ import { CoinIcon, NetworkBadge, NetworkLogo } from '@/components/network-badge'
 import { SettlementFields, type SettlementValue } from '@/components/settlement-fields';
 import { Alert, Badge, Button, Card, CopyButton, Empty, Input, PageHeader, Select, Spinner, StatusBadge } from '@/components/ui';
 import { api, useApi } from '@/lib/api';
+import { sortAssets } from '@/lib/coin-rank';
 import { formatAmount, formatDate } from '@/lib/format';
 import type { Asset, PlatformWallet, Withdrawal } from '@/lib/types';
 import { WalletGenerator, type WalletBackup } from '@/components/wallet-generator';
@@ -60,7 +61,7 @@ function WalletsSection() {
       .map(([network, assets]) => ({
         network,
         name: assets[0]!.network_name,
-        assets: assets.sort((a, b) => (POPULAR.indexOf(a.coin) + 1 || 99) - (POPULAR.indexOf(b.coin) + 1 || 99) || a.coin.localeCompare(b.coin)),
+        assets: sortAssets(assets),
         fromPhrase: inPhrase(network),
         canGenerate: !!WALLET_NETWORKS[network],
       }))
@@ -291,9 +292,7 @@ function PhraseImport({
   const assets = useMemo(() => {
     const d = catalog.data;
     const list = d ? (d.live.length ? d.live : d.test) : [];
-    return list
-      .filter((a) => inPhrase(a.network))
-      .sort((a, b) => (POPULAR.indexOf(a.coin) + 1 || 99) - (POPULAR.indexOf(b.coin) + 1 || 99) || a.coin.localeCompare(b.coin));
+    return sortAssets(list.filter((a) => inPhrase(a.network)));
   }, [catalog.data]);
   const key = (a: Asset) => `${a.coin}:${a.network}`;
   // Pre-tick popular tokens plus every token you already hold, so a re-import doesn't drop any.

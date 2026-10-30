@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { Logo } from '@/components/logo';
 
 const NAV = [
+  { href: '/exchange', label: 'Exchange' },
   { href: '/features', label: 'Features' },
   { href: '/pricing', label: 'Pricing' },
   { href: '/coins', label: 'Coins' },
@@ -48,6 +49,7 @@ export default function MarketingLayout({ children }: { children: React.ReactNod
           </div>
           <div className="space-y-2">
             <p className="font-medium">Product</p>
+            <Link className="block text-muted hover:text-text" href="/exchange">Exchange</Link>
             <Link className="block text-muted hover:text-text" href="/features">Features</Link>
             <Link className="block text-muted hover:text-text" href="/pricing">Pricing</Link>
             <Link className="block text-muted hover:text-text" href="/coins">Supported coins</Link>

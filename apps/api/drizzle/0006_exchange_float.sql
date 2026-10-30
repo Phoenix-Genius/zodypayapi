@@ -1,0 +1,1 @@
+ALTER TABLE `exchanges` ADD `float` integer DEFAULT false NOT NULL;

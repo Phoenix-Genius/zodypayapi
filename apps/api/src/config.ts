@@ -31,6 +31,28 @@ const schema = z.object({
   FIXEDFLOAT_REFCODE: z.string().optional(),
   FIXEDFLOAT_AFFTAX: z.coerce.number().optional(),
   COINGECKO_API_KEY: z.string().optional(),
+  /** Chainflip needs no key (channels open through its public backend); float rates only. */
+  CHAINFLIP_ENABLED: bool.default(true),
+
+  /** Wallet swaps (DEX). Uniswap, LI.FI, KyberSwap and Velora need no key; 0x and 1inch turn on with theirs. */
+  LIFI_API_KEY: z.string().optional(),
+  ZEROX_API_KEY: z.string().optional(),
+  ONEINCH_API_KEY: z.string().optional(),
+  THORNODE_URL: z.string().url().default('https://gateway.liquify.com/chain/thorchain_api'),
+  MAYANODE_URL: z.string().url().default('https://mayanode.mayachain.info'),
+
+  /** Direct payments: customers send straight to a registered wallet when the coin matches, no exchange. */
+  DIRECT_PAYMENTS: bool.default(true),
+  /** Needed to detect native EVM coins (ETH, BNB, POL, AVAX) sent directly; tokens work without it. */
+  ETHERSCAN_API_KEY: z.string().optional(),
+  TRONGRID_API_KEY: z.string().optional(),
+  /** Required for direct Bitcoin Cash payments; also used for Dogecoin when set. */
+  BLOCKCHAIR_API_KEY: z.string().optional(),
+  BLOCKCYPHER_TOKEN: z.string().optional(),
+  /** Override public RPCs, e.g. "bsc=https://…,ethereum=https://…". */
+  EVM_RPC_URLS: z.string().optional(),
+  SOLANA_RPC_URL: z.string().url().default('https://api.mainnet-beta.solana.com'),
+  XRPL_RPC_URL: z.string().url().default('https://xrplcluster.com'),
 
   /** Seconds a mock swap waits in each stage (test mode). */
   MOCK_STAGE_SECONDS: z.coerce.number().default(15),

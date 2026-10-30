@@ -36,6 +36,20 @@
       "when": 1793273930173,
       "tag": "0004_wallet_secrets",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1793283128015,
+      "tag": "0005_exchanges",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1793284296338,
+      "tag": "0006_exchange_float",
+      "breakpoints": true
     }
   ]
 }

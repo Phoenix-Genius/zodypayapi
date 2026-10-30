@@ -166,6 +166,53 @@ export const swaps = sqliteTable(
   ],
 );
 
+/**
+ * Public no-login swaps from the /exchange page. Funds go from the customer straight through the
+ * provider to the address they gave; ZodyPay never holds them. The unguessable id is the only access.
+ */
+export const exchanges = sqliteTable(
+  'exchanges',
+  {
+    id: text('id').primaryKey(), // exc_...
+    mode: text('mode', { enum: MODES }).notNull(),
+    provider: text('provider').notNull(),
+    providerOrderId: text('provider_order_id').notNull(),
+    providerToken: text('provider_token'),
+    fromCoin: text('from_coin').notNull(),
+    fromNetwork: text('from_network').notNull(),
+    toCoin: text('to_coin').notNull(),
+    toNetwork: text('to_network').notNull(),
+    depositAddress: text('deposit_address').notNull(),
+    depositMemo: text('deposit_memo'),
+    depositAmount: money('deposit_amount').notNull(),
+    settleAmount: money('settle_amount').notNull(),
+    settledAmount: money('settled_amount'),
+    rate: money('rate').notNull(),
+    /** Float orders only estimate settleAmount; settledAmount is what actually arrived. */
+    float: integer('float', { mode: 'boolean' }).notNull().default(false),
+    settleAddress: text('settle_address').notNull(),
+    settleMemo: text('settle_memo'),
+    refundAddress: text('refund_address'),
+    expiresAt: ts('expires_at').notNull(),
+    status: text('status', { enum: SWAP_STATUSES }).notNull().default('AWAITING_DEPOSIT'),
+    providerStatus: text('provider_status').notNull(),
+    depositTxHash: text('deposit_tx_hash'),
+    settleTxHash: text('settle_tx_hash'),
+    raw: text('raw', { mode: 'json' }),
+    nextPollAt: ts('next_poll_at'),
+    // Used to measure each provider's real speed (deposit seen → payout sent).
+    depositedAt: ts('deposited_at'),
+    settledAt: ts('settled_at'),
+    createdAt: createdAt(),
+    updatedAt: ts('updated_at').notNull().$defaultFn(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex('exchanges_provider_order_uq').on(t.provider, t.providerOrderId),
+    index('exchanges_poll_idx').on(t.nextPollAt),
+    index('exchanges_speed_idx').on(t.provider, t.settledAt),
+  ],
+);
+
 export const paymentEvents = sqliteTable(
   'payment_events',
   {
@@ -330,4 +377,5 @@ export type PlatformWallet = typeof platformWallets.$inferSelect;
 export type Withdrawal = typeof withdrawals.$inferSelect;
 export type Mode = (typeof MODES)[number];
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
+export type Exchange = typeof exchanges.$inferSelect;
 export type SwapStatus = (typeof SWAP_STATUSES)[number];

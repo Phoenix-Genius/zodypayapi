@@ -24,9 +24,19 @@ export interface Quote {
   settleAmount: string;
   rate: string;
   expiresAt: string;
+  /** True for a float-rate estimate: the settle amount isn't guaranteed. */
+  float?: boolean;
+  /** Provider's own estimate of how long the swap takes once the deposit is seen, when it gives one. */
+  etaMinutes?: number | null;
   /** Provider-specific context needed to create the swap from this quote. */
   context: Record<string, string | null>;
 }
+
+export type QuoteRequest = { from: AssetRef; to: AssetRef; userIp: string } & (
+  | { settleAmount: string; depositAmount?: undefined; float?: undefined }
+  /** `float`: estimate only; the payout is set when the deposit is exchanged (exchange page only). */
+  | { depositAmount: string; settleAmount?: undefined; float?: boolean }
+);
 
 export interface CreateSwapInput {
   quote: Quote;
@@ -65,9 +75,11 @@ export interface SwapProvider {
   name: string;
   /** Link a customer can use to follow the order on the provider's site. */
   trackingUrl(providerOrderId: string): string | null;
+  /** Whether quote() accepts `float: true`. */
+  supportsFloat?: boolean;
   listAssets(): Promise<ProviderAsset[]>;
-  /** Fixed-rate quote for an exact settle amount. */
-  quote(req: { from: AssetRef; to: AssetRef; settleAmount: string; userIp: string }): Promise<Quote>;
+  /** Fixed-rate quote for an exact settle amount (payments) or an exact deposit amount (exchange). */
+  quote(req: QuoteRequest): Promise<Quote>;
   createSwap(input: CreateSwapInput): Promise<SwapOrder>;
   getSwap(ref: { providerOrderId: string; providerToken: string | null }): Promise<SwapState>;
 }
@@ -84,6 +96,8 @@ export class ProviderError extends Error {
     public readonly provider: string,
     public readonly kind: ProviderErrorKind,
     message: string,
+    /** Amount limits for the request's fixed side, when the provider reported them. */
+    public readonly limits?: { min?: string; max?: string },
   ) {
     super(`${provider}: ${message}`);
   }

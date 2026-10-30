@@ -14,6 +14,7 @@ import { AppError } from './lib/errors.js';
 import { adminRoutes } from './routes/admin.js';
 import { authRoutes } from './routes/auth.js';
 import { checkoutRoutes } from './routes/checkout.js';
+import { exchangeRoutes } from './routes/exchange.js';
 import { dashboardRoutes } from './routes/dashboard.js';
 import { publicRoutes } from './routes/public.js';
 import { v1Routes } from './routes/v1.js';
@@ -77,6 +78,7 @@ export async function buildApp(ctx: Ctx) {
   await app.register(async (r) => dashboardRoutes(r, ctx), { prefix: '/dashboard' });
   await app.register(async (r) => adminRoutes(r, ctx), { prefix: '/admin' });
   await app.register(async (r) => checkoutRoutes(r, ctx), { prefix: '/checkout' });
+  await app.register(async (r) => exchangeRoutes(r, ctx), { prefix: '/exchange' });
   await app.register(async (r) => v1Routes(r, ctx), { prefix: '/v1' });
   return app;
 }

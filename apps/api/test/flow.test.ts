@@ -104,7 +104,8 @@ describe('payment flow (test mode, mock providers)', () => {
 
     const options = (await env.app.inject({ method: 'GET', url: `/checkout/${payment.id}/options` })).json().options;
     assert.ok(options.some((o: { coin: string }) => o.coin === 'BTC'));
-    assert.ok(!options.some((o: { coin: string; network: string }) => o.coin === 'USDC' && o.network === 'base'));
+    const same = options.find((o: { coin: string; network: string }) => o.coin === 'USDC' && o.network === 'base');
+    assert.equal(same?.direct, true, 'the settlement coin itself is paid directly to the merchant, no exchange');
 
     const { quotes, swap } = await payToCompletion(payment.id, 'BTC', 'bitcoin');
     assert.equal(quotes.quotes.length, 2, 'both mock providers quoted');

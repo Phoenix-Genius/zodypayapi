@@ -35,6 +35,8 @@ export async function createTestEnv() {
     APP_ENCRYPTION_KEY: '0'.repeat(64),
     ALLOW_PRIVATE_WEBHOOKS: 'true',
     MOCK_STAGE_SECONDS: '0',
+    // Keyless live providers would make the exchange leave test mode.
+    CHAINFLIP_ENABLED: 'false',
     WEB_URL: 'http://pay.test',
   });
   const ctx: Ctx = {

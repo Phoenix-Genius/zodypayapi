@@ -160,7 +160,7 @@ export async function getRankedQuotes(
   return { quotes, failures };
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number, provider: string): Promise<T> {
+export function withTimeout<T>(p: Promise<T>, ms: number, provider: string): Promise<T> {
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new ProviderError(provider, 'unavailable', `timeout after ${ms}ms`)), ms);
     p.then(

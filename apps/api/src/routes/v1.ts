@@ -18,6 +18,7 @@ const SwapSchema = z.object({
   id: z.string(),
   provider: z.string(),
   provider_name: z.string(),
+  direct: z.boolean().describe('Paid straight into the receiving wallet (no exchange); the exact deposit_amount must be sent'),
   status: z.string(),
   deposit_coin: z.string(),
   deposit_network: z.string(),

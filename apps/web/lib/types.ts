@@ -4,6 +4,8 @@ export interface Swap {
   id: string;
   provider: string;
   provider_name: string;
+  /** Paid straight into the receiving wallet (no exchange); the exact amount identifies it. */
+  direct?: boolean;
   status: string;
   deposit_coin: string;
   deposit_network: string;
@@ -147,10 +149,62 @@ export interface Asset {
   name: string;
   network_name: string;
   has_memo?: boolean;
+  /** Checkout only: paid directly into a registered wallet, no exchange. */
+  direct?: boolean;
 }
 
 export interface User {
   id: string;
   email: string;
   role: 'admin' | 'merchant';
+}
+
+export interface ExchangeAsset extends Asset {
+  can_send: boolean;
+  can_receive: boolean;
+}
+
+export interface ExchangeQuote {
+  ref: string;
+  provider: string;
+  provider_name: string;
+  deposit_amount: string;
+  settle_amount: string;
+  rate: string;
+  float: boolean;
+  eta_minutes: number | null;
+  /** "measured": median of recent ZodyPay exchanges; "provider": the provider's own estimate. */
+  eta_source: 'measured' | 'provider' | null;
+  best_rate: boolean;
+  fastest: boolean;
+  recommended: boolean;
+  expires_at: string;
+}
+
+export interface ExchangeOrder {
+  id: string;
+  livemode: boolean;
+  status: string;
+  provider: string;
+  provider_name: string;
+  from_coin: string;
+  from_network: string;
+  to_coin: string;
+  to_network: string;
+  deposit_address: string;
+  deposit_memo: string | null;
+  deposit_amount: string;
+  settle_amount: string;
+  settled_amount: string | null;
+  rate: string;
+  /** Float: settle_amount is an estimate until settled_amount is known. */
+  float: boolean;
+  settle_address: string;
+  settle_memo: string | null;
+  refund_address: string | null;
+  expires_at: string;
+  deposit_tx_url: string | null;
+  settle_tx_url: string | null;
+  tracking_url: string | null;
+  created_at: string;
 }

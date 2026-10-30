@@ -28,6 +28,8 @@ interface FfCcy {
 interface FfSide {
   code: string;
   amount: string;
+  min?: number | string;
+  max?: number | string;
   address?: string;
   tag?: string | null;
   tx?: { id: string | null; amount?: string | null } | null;
@@ -100,6 +102,7 @@ export function createFixedFloatProvider(opts: {
     id: ID,
     name: 'FixedFloat',
     trackingUrl: () => null,
+    supportsFloat: true,
 
     async listAssets() {
       const out: ProviderAsset[] = [];
@@ -118,10 +121,25 @@ export function createFixedFloatProvider(opts: {
       return out;
     },
 
-    async quote({ from, to, settleAmount }) {
+    async quote({ from, to, settleAmount, depositAmount, float }) {
       const [fromCcy, toCcy] = await Promise.all([codeFor(from), codeFor(to)]);
-      const p = await call<FfPrice>('price', { type: 'fixed', fromCcy, toCcy, direction: 'to', amount: settleAmount });
-      if (p.errors?.length) throw new ProviderError(ID, 'unsupported', p.errors.join(', '));
+      // direction "from" fixes the amount sent (exchange), "to" the amount received (payments).
+      const direction = depositAmount ? 'from' : 'to';
+      const amount = depositAmount ?? settleAmount;
+      const type = float ? 'float' : 'fixed';
+      const p = await call<FfPrice>('price', { type, fromCcy, toCcy, direction, amount });
+      if (p.errors?.length) {
+        // Limits apply to the side whose amount we fixed.
+        const side = direction === 'from' ? p.from : p.to;
+        const coin = direction === 'from' ? from.coin : to.coin;
+        if (p.errors.includes('LIMIT_MIN') && side.min != null) {
+          throw new ProviderError(ID, 'unsupported', `Minimum is ${side.min} ${coin}`, { min: String(side.min) });
+        }
+        if (p.errors.includes('LIMIT_MAX') && side.max != null) {
+          throw new ProviderError(ID, 'unsupported', `Maximum is ${side.max} ${coin}`, { max: String(side.max) });
+        }
+        throw new ProviderError(ID, 'unsupported', p.errors.join(', '));
+      }
       return {
         provider: ID,
         from,
@@ -131,17 +149,18 @@ export function createFixedFloatProvider(opts: {
         rate: fmt(new Decimal(p.to.amount).div(p.from.amount).toDecimalPlaces(12)),
         // FixedFloat locks the rate when the order is created, not at price time.
         expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
-        context: { fromCcy, toCcy },
+        float: !!float,
+        context: { fromCcy, toCcy, direction, type },
       };
     },
 
     async createSwap({ quote, settleAddress, settleMemo }) {
       const o = await call<FfOrder>('create', {
-        type: 'fixed',
+        type: quote.context.type ?? 'fixed',
         fromCcy: quote.context.fromCcy,
         toCcy: quote.context.toCcy,
-        direction: 'to',
-        amount: quote.settleAmount,
+        direction: quote.context.direction ?? 'to',
+        amount: quote.context.direction === 'from' ? quote.depositAmount : quote.settleAmount,
         toAddress: settleAddress,
         ...(settleMemo ? { tag: settleMemo } : {}),
         ...(opts.refcode ? { refcode: opts.refcode } : {}),

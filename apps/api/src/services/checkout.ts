@@ -5,6 +5,7 @@ import { AppError, badRequest, conflict, notFound } from '../lib/errors.js';
 import { newId } from '../lib/ids.js';
 import { fmt } from '../lib/money.js';
 import { ProviderError, type AssetRef, type Quote } from '../providers/types.js';
+import { createDirectOrder, directQuote, directReceivers } from './direct.js';
 import { activeProviders, getCatalog, getRankedQuotes, recordProviderFailure } from './providers.js';
 import { latestSwapFor, publicSwap } from './payments.js';
 
@@ -20,10 +21,25 @@ export async function depositOptions(ctx: Ctx, p: Payment) {
   const active = new Set((await activeProviders(ctx, p.mode)).map((x) => x.id));
   const settle = catalog.find((a) => a.coin === p.settleCoin && a.network === p.settleNetwork);
   const settleProviders = new Set((settle?.settle ?? []).filter((id) => active.has(id)));
-  return catalog
-    .filter((a) => !(a.coin === p.settleCoin && a.network === p.settleNetwork))
+  // Coins that match a registered wallet are paid straight to it, listed first, no exchange.
+  const direct = await directReceivers(ctx, p);
+  const isDirect = (a: AssetRef) => direct.some((d) => d.coin === a.coin && d.network === a.network);
+  const name = (coin: string, network: string) => catalog.find((a) => a.coin === coin && a.network === network);
+  const directOpts = direct
+    .filter((d, i) => direct.findIndex((x) => x.coin === d.coin && x.network === d.network) === i)
+    .map((d) => ({
+      coin: d.coin,
+      network: d.network,
+      name: name(d.coin, d.network)?.name ?? d.coin,
+      network_name: name(d.coin, d.network)?.networkName ?? d.network,
+      has_memo: !!d.memo,
+      direct: true,
+    }));
+  const swapOpts = catalog
+    .filter((a) => !isDirect(a) && !(a.coin === p.settleCoin && a.network === p.settleNetwork))
     .filter((a) => a.deposit.some((id) => settleProviders.has(id)))
-    .map((a) => ({ coin: a.coin, network: a.network, name: a.name, network_name: a.networkName, has_memo: a.hasMemo }));
+    .map((a) => ({ coin: a.coin, network: a.network, name: a.name, network_name: a.networkName, has_memo: a.hasMemo, direct: false }));
+  return [...directOpts, ...swapOpts];
 }
 
 export async function checkoutView(ctx: Ctx, id: string) {
@@ -60,7 +76,10 @@ interface StoredQuote {
 export async function quoteForCheckout(ctx: Ctx, id: string, from: AssetRef, userIp: string) {
   const p = await loadPayment(ctx, id);
   assertPayable(p);
-  const { quotes, failures } = await getRankedQuotes(ctx, {
+  const receiver = (await directReceivers(ctx, p)).find((r) => r.coin === from.coin && r.network === from.network);
+  const { quotes, failures } = receiver
+    ? { quotes: [await directQuote(ctx, p, receiver)], failures: [] as unknown[] }
+    : await getRankedQuotes(ctx, {
     mode: p.mode,
     from,
     to: { coin: p.settleCoin, network: p.settleNetwork },
@@ -75,7 +94,8 @@ export async function quoteForCheckout(ctx: Ctx, id: string, from: AssetRef, use
     out.push({
       ref,
       provider: q.provider,
-      provider_name: ctx.providers.get(q.provider)?.name ?? q.provider,
+      provider_name: q.provider === 'direct' ? 'Direct transfer' : (ctx.providers.get(q.provider)?.name ?? q.provider),
+      direct: q.provider === 'direct',
       deposit_coin: q.from.coin,
       deposit_network: q.from.network,
       deposit_amount: fmt(q.depositAmount),
@@ -98,12 +118,13 @@ export async function startSwap(ctx: Ctx, id: string, quoteRef: string, refundAd
   if (new Date(quote.expiresAt).getTime() < Date.now() + 15_000) {
     throw new AppError(410, 'quote_expired', 'Quote expired, please refresh');
   }
-  const provider = ctx.providers.get(quote.provider);
-  if (!provider) throw badRequest('Unknown provider');
-
   const swapId = newId('swp', 20);
+  const provider = quote.provider === 'direct' ? null : ctx.providers.get(quote.provider);
+  if (!provider && quote.provider !== 'direct') throw badRequest('Unknown provider');
   let order;
-  try {
+  if (!provider) {
+    order = { ...(await createDirectOrder(ctx, p, quote)), providerOrderId: swapId };
+  } else try {
     order = await provider.createSwap({
       quote,
       settleAddress: p.settleAddress,
@@ -123,7 +144,7 @@ export async function startSwap(ctx: Ctx, id: string, quoteRef: string, refundAd
     .values({
       id: swapId,
       paymentId: p.id,
-      provider: provider.id,
+      provider: provider?.id ?? 'direct',
       providerOrderId: order.providerOrderId,
       providerToken: order.providerToken,
       depositCoin: quote.from.coin,
@@ -137,7 +158,7 @@ export async function startSwap(ctx: Ctx, id: string, quoteRef: string, refundAd
       quoteExpiresAt: new Date(order.expiresAt),
       providerStatus: order.providerStatus,
       raw: order.raw as object,
-      nextPollAt: new Date(Date.now() + 10_000),
+      nextPollAt: provider ? new Date(Date.now() + 10_000) : null,
     })
     .returning();
   return publicSwap(ctx, swap!);

@@ -20,6 +20,8 @@ export const NETWORKS: Record<string, { name: string; explorerTx?: string }> = {
   ripple: { name: 'XRP Ledger', explorerTx: 'https://xrpscan.com/tx/' },
   ton: { name: 'TON', explorerTx: 'https://tonviewer.com/transaction/' },
   cardano: { name: 'Cardano', explorerTx: 'https://cardanoscan.io/transaction/' },
+  zcash: { name: 'Zcash', explorerTx: 'https://blockchair.com/zcash/transaction/' },
+  dash: { name: 'Dash', explorerTx: 'https://blockchair.com/dash/transaction/' },
   zksyncera: { name: 'zkSync Era', explorerTx: 'https://explorer.zksync.io/tx/' },
   linea: { name: 'Linea', explorerTx: 'https://lineascan.build/tx/' },
 };

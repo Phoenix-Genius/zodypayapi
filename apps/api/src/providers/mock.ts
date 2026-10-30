@@ -69,6 +69,7 @@ export function createMockProvider(opts: {
   feeBps: number;
   stageSeconds: number;
   excludeCoins?: string[];
+  etaMinutes?: number;
 }): SwapProvider {
   const supported = [...MOCK_ASSETS, ...MOCK_EXTRA].filter(
     (a, i, all) => !opts.excludeCoins?.includes(a.coin) && all.findIndex((b) => b.coin === a.coin && b.network === a.network) === i,
@@ -84,25 +85,42 @@ export function createMockProvider(opts: {
     id: opts.id,
     name: opts.name,
     trackingUrl: () => null,
+    supportsFloat: true,
 
     async listAssets() {
       return supported.map((a) => ({ ...a, canDeposit: true, canSettle: true }));
     },
 
-    async quote({ from, to, settleAmount }) {
+    async quote({ from, to, settleAmount, depositAmount, float }) {
       if (!isSupported(from.coin, from.network) || !isSupported(to.coin, to.network)) {
         throw new ProviderError(opts.id, 'unsupported', 'Pair not supported');
       }
-      const usd = new Decimal(settleAmount).mul(price(to.coin));
-      const deposit = usd.div(price(from.coin)).mul(1 + opts.feeBps / 10_000).toDecimalPlaces(8, Decimal.ROUND_UP);
+      if (from.coin === to.coin && from.network === to.network) throw new ProviderError(opts.id, 'unsupported', 'Same asset');
+      // Float estimates are half the fee, like real providers that price in less risk.
+      const fee = 1 + (float ? opts.feeBps / 2 : opts.feeBps) / 10_000;
+      let deposit: Decimal;
+      let settle: Decimal;
+      if (depositAmount) {
+        deposit = new Decimal(depositAmount);
+        settle = deposit.mul(price(from.coin)).div(price(to.coin)).div(fee).toDecimalPlaces(8, Decimal.ROUND_DOWN);
+      } else {
+        settle = new Decimal(settleAmount!);
+        deposit = settle.mul(price(to.coin)).div(price(from.coin)).mul(fee).toDecimalPlaces(8, Decimal.ROUND_UP);
+      }
+      if (depositAmount && deposit.mul(price(from.coin)).lt(1)) {
+        const min = fmt(new Decimal(1).div(price(from.coin)).toDecimalPlaces(8, Decimal.ROUND_UP));
+        throw new ProviderError(opts.id, 'unsupported', `Minimum is ${min} ${from.coin}`, { min });
+      }
       return {
         provider: opts.id,
         from,
         to,
         depositAmount: fmt(deposit),
-        settleAmount,
-        rate: fmt(new Decimal(settleAmount).div(deposit).toDecimalPlaces(12)),
+        settleAmount: fmt(settle),
+        rate: fmt(settle.div(deposit).toDecimalPlaces(12)),
         expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+        etaMinutes: opts.etaMinutes ?? null,
+        float: !!float,
         context: {},
       };
     },

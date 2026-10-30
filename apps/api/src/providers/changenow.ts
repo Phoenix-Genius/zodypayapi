@@ -4,7 +4,8 @@ import { ProviderError, type ProviderAsset, type SwapProvider, type SwapState } 
 import type { SwapStatus } from '../db/schema.js';
 import { Decimal, fmt } from '../lib/money.js';
 
-// ChangeNOW API v2, fixed-rate "reverse" flow (we specify the amount the merchant receives).
+// ChangeNOW API v2, fixed-rate. "reverse" flow when we specify the amount received (payments),
+// "direct" when we specify the amount sent (exchange).
 // Partner fee is configured on the ChangeNOW partner dashboard, not per request.
 const BASE = 'https://api.changenow.io/v2';
 const ID = 'changenow';
@@ -24,6 +25,8 @@ interface CnEstimate {
   toAmount: number | string;
   rateId: string | null;
   validUntil: string | null;
+  /** Minutes as a range, e.g. "10-60". */
+  transactionSpeedForecast?: string | null;
 }
 interface CnExchange {
   id: string;
@@ -67,6 +70,7 @@ export function createChangeNowProvider(opts: { apiKey: string; fetch?: FetchFn 
     id: ID,
     name: 'ChangeNOW',
     trackingUrl: (id) => `https://changenow.io/exchange/txs/${id}`,
+    supportsFloat: true,
 
     async listAssets() {
       const list = await requestJson<CnCurrency[]>(
@@ -91,23 +95,32 @@ export function createChangeNowProvider(opts: { apiKey: string; fetch?: FetchFn 
       return out;
     },
 
-    async quote({ from, to, settleAmount }) {
+    async quote({ from, to, settleAmount, depositAmount, float }) {
+      const type = depositAmount ? 'direct' : 'reverse';
+      // ChangeNOW's float rate is its "standard" flow.
+      const flow = float ? 'standard' : 'fixed-rate';
       const qs = new URLSearchParams({
         fromCurrency: from.coin.toLowerCase(),
         toCurrency: to.coin.toLowerCase(),
         fromNetwork: net(from.network),
         toNetwork: net(to.network),
-        toAmount: settleAmount,
-        flow: 'fixed-rate',
-        type: 'reverse',
-        useRateId: 'true',
+        ...(depositAmount ? { fromAmount: depositAmount } : { toAmount: settleAmount! }),
+        flow,
+        type,
+        useRateId: float ? 'false' : 'true',
       });
+      // Fixed-rate estimates carry no speed forecast; the standard one does, so ask for it alongside.
+      const forecast = depositAmount && !float
+        ? requestJson<CnEstimate>(f, ID, `${BASE}/exchange/estimated-amount?${new URLSearchParams({ ...Object.fromEntries(qs), flow: 'standard', useRateId: 'false' })}`, {
+            headers,
+          }).then((x) => x.transactionSpeedForecast, () => null)
+        : Promise.resolve(null);
       const e = await requestJson<CnEstimate>(f, ID, `${BASE}/exchange/estimated-amount?${qs}`, { headers }).catch(
         (err: ProviderError) => {
           throw err.kind === 'rejected' ? new ProviderError(ID, 'unsupported', err.message) : err;
         },
       );
-      if (!e.rateId) throw new ProviderError(ID, 'unsupported', 'No fixed rate available');
+      if (!float && !e.rateId) throw new ProviderError(ID, 'unsupported', 'No fixed rate available');
       const deposit = String(e.fromAmount);
       return {
         provider: ID,
@@ -117,7 +130,9 @@ export function createChangeNowProvider(opts: { apiKey: string; fetch?: FetchFn 
         settleAmount: String(e.toAmount),
         rate: fmt(new Decimal(String(e.toAmount)).div(deposit).toDecimalPlaces(12)),
         expiresAt: e.validUntil ?? new Date(Date.now() + 10 * 60_000).toISOString(),
-        context: { rateId: e.rateId },
+        etaMinutes: forecastMinutes(e.transactionSpeedForecast ?? (await forecast)),
+        float: !!float,
+        context: { rateId: e.rateId ?? '', type, flow },
       };
     },
 
@@ -130,8 +145,8 @@ export function createChangeNowProvider(opts: { apiKey: string; fetch?: FetchFn 
           toCurrency: quote.to.coin.toLowerCase(),
           fromNetwork: net(quote.from.network),
           toNetwork: net(quote.to.network),
-          fromAmount: '',
-          toAmount: quote.settleAmount,
+          fromAmount: quote.context.type === 'direct' ? quote.depositAmount : '',
+          toAmount: quote.context.type === 'direct' ? '' : quote.settleAmount,
           address: settleAddress,
           extraId: settleMemo ?? '',
           refundAddress: refundAddress ?? '',
@@ -139,8 +154,8 @@ export function createChangeNowProvider(opts: { apiKey: string; fetch?: FetchFn 
           userId: '',
           payload: externalId,
           contactEmail: '',
-          flow: 'fixed-rate',
-          type: 'reverse',
+          flow: quote.context.flow ?? 'fixed-rate',
+          type: quote.context.type ?? 'reverse',
           rateId: quote.context.rateId,
         }),
       });
@@ -151,7 +166,8 @@ export function createChangeNowProvider(opts: { apiKey: string; fetch?: FetchFn 
         depositMemo: x.payinExtraId || null,
         depositAmount: String(x.fromAmount),
         settleAmount: String(x.toAmount),
-        expiresAt: quote.expiresAt,
+        // Float orders aren't tied to a rate deadline; the provider reports expiry itself.
+        expiresAt: quote.float ? new Date(Date.now() + 60 * 60_000).toISOString() : quote.expiresAt,
         providerStatus: 'new',
         raw: x,
       };
@@ -175,4 +191,10 @@ export function createChangeNowProvider(opts: { apiKey: string; fetch?: FetchFn 
       };
     },
   };
+}
+
+/** Upper bound of a "10-60" style forecast, in minutes. */
+function forecastMinutes(forecast: string | null | undefined): number | null {
+  const n = Number(forecast?.split('-').pop());
+  return Number.isFinite(n) && n > 0 ? n : null;
 }

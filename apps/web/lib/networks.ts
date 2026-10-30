@@ -17,6 +17,8 @@ export const NETWORK_META: Record<string, { tag: string; color: string }> = {
   ripple: { tag: 'XRP', color: '#23292f' },
   ton: { tag: 'TON', color: '#0098ea' },
   cardano: { tag: 'ADA', color: '#0033ad' },
+  zcash: { tag: 'ZEC', color: '#c99511' },
+  dash: { tag: 'DASH', color: '#008ce7' },
   zksyncera: { tag: 'ZKSYNC', color: '#4e529a' },
   linea: { tag: 'LINEA', color: '#121212' },
 };

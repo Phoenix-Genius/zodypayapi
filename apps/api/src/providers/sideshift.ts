@@ -94,7 +94,7 @@ export function createSideShiftProvider(opts: { secret: string; affiliateId: str
       return out;
     },
 
-    async quote({ from, to, settleAmount, userIp }) {
+    async quote({ from, to, settleAmount, depositAmount, userIp }) {
       const q = await requestJson<SsQuote>(f, ID, `${BASE}/quotes`, {
         method: 'POST',
         headers: headers(userIp),
@@ -103,8 +103,8 @@ export function createSideShiftProvider(opts: { secret: string; affiliateId: str
           depositNetwork: net(from.network),
           settleCoin: to.coin,
           settleNetwork: net(to.network),
-          depositAmount: null,
-          settleAmount,
+          depositAmount: depositAmount ?? null,
+          settleAmount: settleAmount ?? null,
           affiliateId: opts.affiliateId,
         }),
       }).catch((err: ProviderError) => {

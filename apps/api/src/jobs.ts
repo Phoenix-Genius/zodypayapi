@@ -1,6 +1,8 @@
 import { lt } from 'drizzle-orm';
 import type { Ctx } from './context.js';
 import { idempotencyKeys, sessions } from './db/schema.js';
+import { scanDirectDeposits } from './services/direct.js';
+import { pollDueExchanges } from './services/exchange.js';
 import { expirePayments, pollDueSwaps } from './services/payments.js';
 import { getCatalog } from './services/providers.js';
 import { deliverDueWebhooks } from './services/webhooks.js';
@@ -8,6 +10,8 @@ import { deliverDueWebhooks } from './services/webhooks.js';
 /** Background jobs; run by the BullMQ worker, or in-process when Redis isn't configured. */
 export const JOBS: Record<string, { everyMs: number; run: (ctx: Ctx) => Promise<unknown> }> = {
   'poll-swaps': { everyMs: 5_000, run: pollDueSwaps },
+  'poll-exchanges': { everyMs: 5_000, run: pollDueExchanges },
+  'scan-direct': { everyMs: 5_000, run: (ctx) => scanDirectDeposits(ctx) },
   'deliver-webhooks': { everyMs: 5_000, run: deliverDueWebhooks },
   'expire-payments': { everyMs: 30_000, run: expirePayments },
   'sync-assets': {

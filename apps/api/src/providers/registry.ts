@@ -1,5 +1,6 @@
 import type { Config } from '../config.js';
 import type { Mode } from '../db/schema.js';
+import { createChainflipProvider } from './chainflip.js';
 import { createChangeNowProvider } from './changenow.js';
 import { createFixedFloatProvider } from './fixedfloat.js';
 import type { FetchFn } from './http.js';
@@ -39,13 +40,15 @@ export function createProviderRegistry(config: Config, fetchFn: FetchFn = fetch)
       }),
     );
   }
+  if (config.CHAINFLIP_ENABLED) live.push(createChainflipProvider());
   const test: SwapProvider[] = [
-    createMockProvider({ id: 'mock-swap', name: 'MockSwap', feeBps: 80, stageSeconds: config.MOCK_STAGE_SECONDS }),
+    createMockProvider({ id: 'mock-swap', name: 'MockSwap', feeBps: 80, stageSeconds: config.MOCK_STAGE_SECONDS, etaMinutes: 5 }),
     createMockProvider({
       id: 'mock-dex',
       name: 'MockDEX',
       feeBps: 50,
       stageSeconds: config.MOCK_STAGE_SECONDS,
+      etaMinutes: 30,
       excludeCoins: ['LTC'],
     }),
   ];
