@@ -32,7 +32,18 @@ const COINGECKO_IDS: Record<string, string> = {
   DAI: 'dai',
 };
 
-const MOCK_FIAT_USD: Record<string, string> = { USD: '1', EUR: '1.08', GBP: '1.27' };
+const MOCK_FIAT_USD: Record<(typeof FIAT_CURRENCIES)[number], string> = {
+  USD: '1',
+  EUR: '1.08',
+  GBP: '1.27',
+  CAD: '0.73',
+  AUD: '0.66',
+  CHF: '1.12',
+  JPY: '0.0067',
+  SGD: '0.74',
+  BRL: '0.18',
+  INR: '0.012',
+};
 
 const isFiat = (c: string) => (FIAT_CURRENCIES as readonly string[]).includes(c);
 const isStable = (coin: string) => Object.values(PEGGED).some((l) => l.includes(coin));
@@ -41,7 +52,7 @@ const isStable = (coin: string) => Object.values(PEGGED).some((l) => l.includes(
 async function priceIn(ctx: Ctx, mode: Mode, coin: string, vs: string): Promise<Decimal> {
   if (mode === 'TEST') {
     const usd = MOCK_USD_PRICES[coin];
-    const fx = MOCK_FIAT_USD[vs];
+    const fx = MOCK_FIAT_USD[vs as keyof typeof MOCK_FIAT_USD];
     if (!usd || !fx) throw badRequest(`No test price for ${coin}/${vs}`);
     return new Decimal(usd).div(fx);
   }

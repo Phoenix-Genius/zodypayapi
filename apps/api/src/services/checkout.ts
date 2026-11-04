@@ -63,7 +63,7 @@ export async function checkoutView(ctx: Ctx, id: string) {
   };
 }
 
-function assertPayable(p: Payment) {
+export function assertPayable(p: Payment) {
   if (p.status !== 'PENDING') throw conflict(`Payment is ${p.status.toLowerCase()}`);
   if (p.expiresAt.getTime() <= Date.now()) throw conflict('Payment has expired');
 }

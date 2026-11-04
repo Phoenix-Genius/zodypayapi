@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { Ctx } from '../context.js';
 import { coinCode, cryptoAddress, networkId } from '../lib/validation.js';
 import { checkoutView, depositOptions, loadPayment, quoteForCheckout, startSwap } from '../services/checkout.js';
+import { fiatOption, quoteFiat, startFiatOrder } from '../services/fiat.js';
 
 /**
  * Public endpoints used by the hosted payment page. The unguessable payment id is the
@@ -19,8 +20,26 @@ export async function checkoutRoutes(app: FastifyInstance, ctx: Ctx) {
 
   r.get('/:id/options', { schema: { params }, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
     const p = await loadPayment(ctx, req.params.id);
-    return { options: await depositOptions(ctx, p) };
+    return { options: await depositOptions(ctx, p), fiat: await fiatOption(ctx, p) };
   });
+
+  r.post(
+    '/:id/fiat/quotes',
+    { schema: { params }, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (req) => quoteFiat(ctx, req.params.id, req.ip),
+  );
+
+  r.post(
+    '/:id/fiat/orders',
+    {
+      schema: { params, body: z.object({ quote_ref: z.string().regex(/^qt_[A-Za-z0-9]{24}$/) }) },
+      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+    },
+    async (req, reply) => {
+      const swap = await startFiatOrder(ctx, req.params.id, req.body.quote_ref, req.ip);
+      return reply.status(201).send(swap);
+    },
+  );
 
   r.post(
     '/:id/quotes',

@@ -41,6 +41,15 @@ interface QuoteOption {
   direct?: boolean;
 }
 
+interface FiatQuote {
+  ref: string;
+  provider_name: string;
+  fiat_currency: string;
+  fiat_amount: string;
+  settle_amount: string;
+  expires_at: string;
+}
+
 const FINAL_OK = ['paid', 'underpaid'];
 const FINAL_BAD = ['expired', 'canceled', 'failed', 'refunded'];
 
@@ -86,6 +95,7 @@ export default function CheckoutPage() {
   if (FINAL_OK.includes(v.status)) body = <Success view={v} />;
   else if (FINAL_BAD.includes(v.status) && !(swap && ['confirming', 'exchanging', 'on_hold'].includes(swap.status))) body = <Closed view={v} />;
   else if (v.status === 'processing' || (swap && ['confirming', 'exchanging', 'on_hold', 'refunding'].includes(swap.status))) body = <Progress view={v} swap={swap!} />;
+  else if (swapPayable && !changing && swap!.fiat) body = <FiatPayStep swap={swap!} onChange={() => setChanging(true)} />;
   else if (swapPayable && !changing) body = <PayStep view={v} swap={swap!} now={now} onChange={() => setChanging(true)} />;
   else
     body = (
@@ -138,8 +148,12 @@ function Summary({ view }: { view: CheckoutView }) {
 
 
 function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView; now: number; expiredQuote: boolean; onCreated: () => void }) {
-  const { data, error } = useApi<{ options: (Asset & { has_memo: boolean; direct?: boolean })[] }>(`/checkout/${view.id}/options`);
+  const { data, error } = useApi<{
+    options: (Asset & { has_memo: boolean; direct?: boolean })[];
+    fiat: { provider_name: string; currency: string } | null;
+  }>(`/checkout/${view.id}/options`);
   const [selected, setSelected] = useState<(Asset & { direct?: boolean }) | null>(null);
+  const [payingFiat, setPayingFiat] = useState(false);
   const [quotes, setQuotes] = useState<{ quotes: QuoteOption[]; compared: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -192,6 +206,8 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
 
   const best = quotes?.quotes[0];
   const bestExpired = best && new Date(best.expires_at).getTime() <= now;
+
+  if (payingFiat) return <FiatStep view={view} onBack={() => setPayingFiat(false)} onCreated={onCreated} />;
 
   if (selected) {
     return (
@@ -299,6 +315,18 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
         </div>
       )}
       <p className="mb-3 font-medium">Choose how to pay</p>
+      {data?.fiat && (
+        <button
+          onClick={() => setPayingFiat(true)}
+          className="mb-4 flex w-full items-center justify-between gap-3 rounded-xl border border-brand/40 bg-brand-soft/40 p-4 text-left hover:border-brand"
+        >
+          <span>
+            <span className="block font-medium">Pay by card or bank</span>
+            <span className="block text-xs text-muted">No crypto needed · Pay in {data.fiat.currency} · via {data.fiat.provider_name}</span>
+          </span>
+          <span aria-hidden className="text-muted">→</span>
+        </button>
+      )}
       {!data && !error && (
         <div className="flex justify-center p-8 text-muted">
           <Spinner />
@@ -324,6 +352,93 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
           Cancel and return to {view.merchant_name}
         </a>
       )}
+    </div>
+  );
+}
+
+function FiatStep({ view, onBack, onCreated }: { view: CheckoutView; onBack: () => void; onCreated: () => void }) {
+  const [quote, setQuote] = useState<FiatQuote | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  useEffect(() => {
+    api<FiatQuote>(`/checkout/${view.id}/fiat/quotes`, { method: 'POST' })
+      .then(setQuote)
+      .catch((e: Error) => setErr(e.message));
+  }, [view.id]);
+
+  async function start() {
+    if (!quote) return;
+    setCreating(true);
+    setErr(null);
+    try {
+      const swap = await api<Swap>(`/checkout/${view.id}/fiat/orders`, { method: 'POST', body: { quote_ref: quote.ref } });
+      onCreated();
+      if (swap.checkout_url) window.location.href = swap.checkout_url;
+    } catch (e) {
+      setErr((e as Error).message);
+      setCreating(false);
+    }
+  }
+
+  return (
+    <div className="space-y-5 p-6">
+      <button onClick={onBack} className="text-sm text-muted hover:text-text">
+        ← Choose another way to pay
+      </button>
+      <p className="text-lg font-semibold">Pay by card or bank</p>
+      {!quote && !err && (
+        <div className="flex items-center gap-3 rounded-xl bg-surface-2 p-4 text-sm text-muted">
+          <Spinner className="h-4 w-4" /> Getting your price…
+        </div>
+      )}
+      {err && <Alert>{err}</Alert>}
+      {quote && (
+        <>
+          <div className="rounded-xl border border-brand/30 bg-brand-soft/40 p-4">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-sm text-muted">You pay about</span>
+              <span className="text-xl font-semibold tabular-nums">{formatMoney(quote.fiat_amount, quote.fiat_currency)}</span>
+            </div>
+            <div className="mt-2 flex items-baseline justify-between gap-3 text-sm">
+              <span className="text-muted">Merchant receives</span>
+              <span className="tabular-nums">
+                {formatAmount(quote.settle_amount, 6)} {view.settlement.coin}
+              </span>
+            </div>
+            <p className="mt-3 text-xs text-muted">
+              Paid securely on {quote.provider_name}&apos;s page. The final price is shown there, and {quote.provider_name} may ask you to verify
+              your identity.
+            </p>
+          </div>
+          <Button className="h-12 w-full text-base" loading={creating} onClick={start}>
+            Continue to {quote.provider_name}
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+function FiatPayStep({ swap, onChange }: { swap: Swap; onChange: () => void }) {
+  return (
+    <div className="space-y-5 p-6">
+      <p className="font-medium">Finish paying on {swap.provider_name}</p>
+      <p className="text-sm text-muted">
+        Complete your {formatMoney(swap.deposit_amount, swap.deposit_coin)} card or bank payment there. This page updates automatically.
+      </p>
+      {swap.checkout_url && (
+        <a
+          href={swap.checkout_url}
+          className="flex h-12 w-full items-center justify-center rounded-lg bg-brand text-base font-medium text-white hover:bg-brand-strong"
+        >
+          Continue to {swap.provider_name}
+        </a>
+      )}
+      <Timeline status={swap.status} fiat />
+      <button onClick={onChange} className="text-xs text-muted hover:text-text">
+        Choose another way to pay
+      </button>
     </div>
   );
 }
@@ -410,9 +525,9 @@ const STEPS = [
   { key: 'settled', label: 'Paid' },
 ];
 
-function Timeline({ status, direct }: { status: string; direct?: boolean }) {
-  // Direct transfers have no exchange step.
-  const steps = direct ? STEPS.filter((s) => s.key !== 'exchanging') : STEPS;
+function Timeline({ status, direct, fiat }: { status: string; direct?: boolean; fiat?: boolean }) {
+  // Direct transfers have no exchange step; card and bank payments have no deposit to confirm on-chain.
+  const steps = direct ? STEPS.filter((s) => s.key !== 'exchanging') : fiat ? STEPS.filter((s) => s.key !== 'confirming') : STEPS;
   const idx = Math.max(0, steps.findIndex((s) => s.key === (status === 'on_hold' ? 'exchanging' : status)));
   return (
     <ol className="space-y-2.5">
@@ -441,7 +556,9 @@ function Progress({ view, swap }: { view: CheckoutView; swap: Swap }) {
         <p className="font-medium">Payment received — processing</p>
       </div>
       <p className="text-sm text-muted">
-        {swap.direct
+        {swap.fiat
+          ? `${swap.provider_name} received your payment and is sending the crypto to ${view.merchant_name}. You can safely close this page.`
+          : swap.direct
           ? `We detected your ${swap.deposit_coin} payment and are waiting for blockchain confirmations. You can safely close this page.`
           : `We detected your ${swap.deposit_coin} deposit. The exchange is completing; this usually takes a few minutes. You can safely close this page.`}
       </p>
@@ -458,7 +575,7 @@ function Progress({ view, swap }: { view: CheckoutView; swap: Swap }) {
         </Alert>
       )}
       {swap.status === 'refunding' && <Alert tone="warning">The provider is refunding this deposit.</Alert>}
-      <Timeline status={swap.status} direct={swap.direct} />
+      <Timeline status={swap.status} direct={swap.direct} fiat={swap.fiat} />
       {swap.deposit_tx_url && (
         <a href={swap.deposit_tx_url} target="_blank" rel="noreferrer" className="block text-sm text-brand">
           View your transaction ↗

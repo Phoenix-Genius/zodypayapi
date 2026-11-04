@@ -34,6 +34,10 @@ const schema = z.object({
   /** Chainflip needs no key (channels open through its public backend); float rates only. */
   CHAINFLIP_ENABLED: bool.default(true),
 
+  /** Card and bank payments at checkout. Without a key, live checkouts simply don't offer them. */
+  GUARDARIAN_API_KEY: z.string().optional(),
+  GUARDARIAN_API_URL: z.string().url().default('https://api-payments.guardarian.com'),
+
   /** Wallet swaps (DEX). Uniswap, LI.FI, KyberSwap and Velora need no key; 0x and 1inch turn on with theirs. */
   LIFI_API_KEY: z.string().optional(),
   ZEROX_API_KEY: z.string().optional(),

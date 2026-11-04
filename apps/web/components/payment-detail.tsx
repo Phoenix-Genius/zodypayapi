@@ -116,7 +116,9 @@ export function PaymentDetailView({ path, backHref, appId, admin }: { path: stri
               rows={[
                 ['Provider order', s.tracking_url ? ext(s.tracking_url, s.provider_order_id ?? '') : (s.provider_order_id ?? '—')],
                 ['Provider status', s.provider_status ?? '—'],
-                ['Deposit address', <span key="d" className="font-mono text-xs">{s.deposit_address}{s.deposit_memo ? ` (memo ${s.deposit_memo})` : ''}</span>],
+                ...(s.fiat
+                  ? []
+                  : [['Deposit address', <span key="d" className="font-mono text-xs">{s.deposit_address}{s.deposit_memo ? ` (memo ${s.deposit_memo})` : ''}</span>] as [string, React.ReactNode]]),
                 ['Rate', s.rate],
                 ['Quote expires', formatDate(s.quote_expires_at)],
                 ['Deposit tx', s.deposit_tx_hash ? ext(s.deposit_tx_url, s.deposit_tx_hash) : '—'],

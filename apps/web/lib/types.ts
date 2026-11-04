@@ -6,6 +6,9 @@ export interface Swap {
   provider_name: string;
   /** Paid straight into the receiving wallet (no exchange); the exact amount identifies it. */
   direct?: boolean;
+  /** Paid by card or bank on the provider's page, at `checkout_url`. */
+  fiat?: boolean;
+  checkout_url?: string | null;
   status: string;
   deposit_coin: string;
   deposit_network: string;

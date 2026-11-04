@@ -5,6 +5,12 @@
 		},
 		{
 			"path": "../bccrashautoextension"
+		},
+		{
+			"path": "../hyperliquid"
+		},
+		{
+			"path": "../vpn"
 		}
 	],
 	"settings": {}

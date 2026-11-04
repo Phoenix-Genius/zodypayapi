@@ -338,6 +338,36 @@ export async function dashboardRoutes(app: FastifyInstance, ctx: Ctx) {
     },
   );
 
+  // A shareable checkout URL for any amount, for merchants who bill people without writing code.
+  r.post(
+    '/apps/:appId/payment-links',
+    {
+      schema: {
+        params: appParams,
+        body: z.object({
+          mode: z.enum(['live', 'test']),
+          amount: decimalString,
+          currency: z.string().trim().toUpperCase().regex(/^[A-Z0-9]{2,12}$/),
+          description: z.string().trim().max(500).optional(),
+          order_id: z.string().trim().min(1).max(128).optional(),
+          expires_in_minutes: z.number().int().min(15).max(1440).default(1440),
+        }),
+      },
+    },
+    async (req, reply) => {
+      const a = await loadApp(req.user!, req.params.appId);
+      const b = req.body;
+      const p = await createPayment(ctx, a, b.mode === 'live' ? 'LIVE' : 'TEST', {
+        amount: b.amount,
+        currency: b.currency,
+        description: b.description || undefined,
+        orderId: b.order_id ?? newId('link', 12),
+        expiresInMinutes: b.expires_in_minutes,
+      });
+      return reply.status(201).send(publicPayment(ctx, p));
+    },
+  );
+
   r.get(
     '/apps/:appId/stats',
     { schema: { params: appParams, querystring: z.object({ mode: modeParam, days: z.coerce.number().int().min(1).max(365).default(30) }) } },

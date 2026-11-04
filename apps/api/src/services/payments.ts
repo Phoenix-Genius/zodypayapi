@@ -16,6 +16,7 @@ import {
 } from '../db/schema.js';
 import { newId } from '../lib/ids.js';
 import { Decimal, fmt, minAcceptable } from '../lib/money.js';
+import { FIAT_NETWORK } from '../providers/fiat.js';
 import { explorerTxUrl } from '../providers/networks.js';
 import type { SwapState } from '../providers/types.js';
 import { creditPayment } from './balances.js';
@@ -80,17 +81,21 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const num = (v: string | null) => (v == null ? null : fmt(v));
 
 export function publicSwap(ctx: Ctx, s: Swap) {
-  const provider = ctx.providers.get(s.provider);
+  const provider = ctx.providers.get(s.provider) ?? ctx.providers.fiatById(s.provider);
+  const fiat = s.depositNetwork === FIAT_NETWORK;
   return {
     id: s.id,
     provider: s.provider,
     provider_name: s.provider === 'direct' ? 'Direct transfer' : (provider?.name ?? s.provider),
     /** True when the customer pays the receiving wallet itself and must send the exact amount. */
     direct: s.provider === 'direct',
+    /** True when the customer pays by card or bank on the provider's page (`checkout_url`). */
+    fiat,
+    checkout_url: fiat ? s.depositAddress : null,
     status: s.status.toLowerCase(),
     deposit_coin: s.depositCoin,
     deposit_network: s.depositNetwork,
-    deposit_address: s.depositAddress,
+    deposit_address: fiat ? '' : s.depositAddress,
     deposit_memo: s.depositMemo,
     deposit_amount: fmt(s.depositAmount),
     settle_amount: fmt(s.settleAmount),
@@ -287,7 +292,7 @@ export async function claimDueSwaps(ctx: Ctx, limit = 50): Promise<Swap[]> {
 }
 
 export async function pollSwap(ctx: Ctx, swap: Swap): Promise<void> {
-  const provider = ctx.providers.get(swap.provider);
+  const provider = ctx.providers.get(swap.provider) ?? ctx.providers.fiatById(swap.provider);
   if (!provider) {
     ctx.log.error({ swap: swap.id, provider: swap.provider }, 'swap references unknown provider');
     return;

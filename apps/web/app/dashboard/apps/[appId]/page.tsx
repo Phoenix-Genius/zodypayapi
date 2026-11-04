@@ -11,7 +11,7 @@ import type { SettlementValue } from '@/components/settlement-fields';
 import { StatsPanel } from '@/components/stats';
 import { Alert, Button, Card, CopyButton, Empty, Field, Input, PageHeader, Select, Spinner, Tabs } from '@/components/ui';
 import { api, useApi } from '@/lib/api';
-import { formatDate } from '@/lib/format';
+import { formatDate, formatMoney } from '@/lib/format';
 import type { AppInfo, Delivery, Payment, Stats } from '@/lib/types';
 
 type Tab = 'overview' | 'payments' | 'keys' | 'webhooks' | 'settings';
@@ -88,24 +88,43 @@ function OverviewTab({ app }: { app: AppInfo }) {
   );
 }
 
+const LINK_CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'CHF', 'JPY', 'SGD', 'BRL', 'INR', 'USDT', 'USDC'];
+
 function PaymentsTab({ app }: { app: AppInfo }) {
   const { mode } = useSession();
   const [amount, setAmount] = useState('10.00');
   const [currency, setCurrency] = useState('USD');
+  const [description, setDescription] = useState('');
+  const [reference, setReference] = useState('');
+  const [expiresIn, setExpiresIn] = useState('1440');
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<Payment | null>(null);
   const [refresh, setRefresh] = useState(0);
 
-  async function createTest() {
+  async function createLink(e: React.FormEvent) {
+    e.preventDefault();
     setCreating(true);
     setError(null);
+    setCreated(null);
     try {
       // Show the link rather than auto-opening: popups opened after an await get blocked.
-      setCreated(await api<Payment>(`/dashboard/apps/${app.id}/test-payments`, { method: 'POST', body: { amount, currency } }));
+      setCreated(
+        await api<Payment>(`/dashboard/apps/${app.id}/payment-links`, {
+          method: 'POST',
+          body: {
+            mode,
+            amount: amount.trim(),
+            currency,
+            description: description.trim() || undefined,
+            order_id: reference.trim() || undefined,
+            expires_in_minutes: Number(expiresIn),
+          },
+        }),
+      );
       setRefresh((n) => n + 1);
-    } catch (e) {
-      setError((e as Error).message);
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setCreating(false);
     }
@@ -113,38 +132,61 @@ function PaymentsTab({ app }: { app: AppInfo }) {
 
   return (
     <div className="space-y-6">
-      {mode === 'test' && (
-        <Card>
-          <p className="font-medium">Try the checkout</p>
-          <p className="mt-1 text-sm text-muted">Creates a test payment with its own checkout link. Each payment gets a unique URL.</p>
-          <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-            <Input value={amount} onChange={(e) => setAmount(e.target.value)} className="sm:max-w-[140px]" inputMode="decimal" />
-            <Select value={currency} onChange={(e) => setCurrency(e.target.value)} className="sm:max-w-[120px]">
-              {['USD', 'EUR', 'GBP'].map((c) => (
-                <option key={c}>{c}</option>
-              ))}
-            </Select>
-            <Button onClick={createTest} loading={creating}>
-              Create test payment
-            </Button>
+      <Card>
+        <p className="font-medium">Create a payment link</p>
+        <p className="mt-1 text-sm text-muted">
+          {mode === 'test'
+            ? 'Test mode: the link walks through checkout with no real money.'
+            : 'Enter any amount and send the link to your payer. They choose how to pay, and you receive your coin.'}
+        </p>
+        <form onSubmit={createLink} className="mt-4 space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Amount">
+              <Input required value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" />
+            </Field>
+            <Field label="Currency">
+              <Select value={currency} onChange={(e) => setCurrency(e.target.value)}>
+                {LINK_CURRENCIES.map((c) => (
+                  <option key={c}>{c}</option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="What it's for (optional)" hint="Shown to your payer.">
+              <Input maxLength={500} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Logo design, invoice 1042" />
+            </Field>
+            <Field label="Your reference (optional)" hint="Shown to your payer and in your payments list.">
+              <Input maxLength={128} value={reference} onChange={(e) => setReference(e.target.value)} placeholder="1042" />
+            </Field>
+            <Field label="Link expires after">
+              <Select value={expiresIn} onChange={(e) => setExpiresIn(e.target.value)}>
+                <option value="60">1 hour</option>
+                <option value="360">6 hours</option>
+                <option value="1440">24 hours</option>
+              </Select>
+            </Field>
           </div>
-          {error && <div className="mt-3"><Alert>{error}</Alert></div>}
-          {created && (
-            <div className="mt-4 rounded-xl border border-border bg-surface-2 p-3">
-              <p className="text-xs text-muted">Checkout link for {created.id}</p>
-              <div className="mt-1.5 flex items-center gap-2">
-                <a href={created.checkout_url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-mono text-sm text-brand hover:underline">
-                  {created.checkout_url}
-                </a>
-                <CopyButton value={created.checkout_url} />
-                <a href={created.checkout_url} target="_blank" rel="noreferrer" className="shrink-0 rounded-md border border-border px-2 py-1 text-xs font-medium text-muted hover:bg-surface hover:text-text">
-                  Open ↗
-                </a>
-              </div>
+          <Button type="submit" loading={creating}>
+            Generate link
+          </Button>
+        </form>
+        {error && <div className="mt-3"><Alert>{error}</Alert></div>}
+        {created && (
+          <div className="mt-4 rounded-xl border border-border bg-surface-2 p-3">
+            <p className="text-xs text-muted">
+              Link for {formatMoney(created.amount, created.currency)} · expires {formatDate(created.expires_at)} · can be paid once
+            </p>
+            <div className="mt-1.5 flex items-center gap-2">
+              <a href={created.checkout_url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-mono text-sm text-brand hover:underline">
+                {created.checkout_url}
+              </a>
+              <CopyButton value={created.checkout_url} />
+              <a href={created.checkout_url} target="_blank" rel="noreferrer" className="shrink-0 rounded-md border border-border px-2 py-1 text-xs font-medium text-muted hover:bg-surface hover:text-text">
+                Open ↗
+              </a>
             </div>
-          )}
-        </Card>
-      )}
+          </div>
+        )}
+      </Card>
       <PaymentsTable key={refresh} basePath={`/dashboard/apps/${app.id}/payments?mode=${mode}`} detailHref={(p) => `/dashboard/apps/${app.id}/payments/${p.id}`} />
     </div>
   );

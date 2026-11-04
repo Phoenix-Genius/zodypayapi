@@ -2,7 +2,9 @@ import type { Config } from '../config.js';
 import type { Mode } from '../db/schema.js';
 import { createChainflipProvider } from './chainflip.js';
 import { createChangeNowProvider } from './changenow.js';
+import { createMockFiatProvider, type FiatProvider } from './fiat.js';
 import { createFixedFloatProvider } from './fixedfloat.js';
+import { createGuardarianProvider } from './guardarian.js';
 import type { FetchFn } from './http.js';
 import { createMockProvider } from './mock.js';
 import { createSideShiftProvider } from './sideshift.js';
@@ -11,6 +13,9 @@ import type { SwapProvider } from './types.js';
 export interface ProviderRegistry {
   forMode(mode: Mode): SwapProvider[];
   get(id: string): SwapProvider | undefined;
+  /** Card and bank on-ramp for this mode. Kept apart from swap providers: it never takes a coin deposit. */
+  fiatFor(mode: Mode): FiatProvider | null;
+  fiatById(id: string): FiatProvider | undefined;
   all(): SwapProvider[];
 }
 
@@ -53,9 +58,15 @@ export function createProviderRegistry(config: Config, fetchFn: FetchFn = fetch)
     }),
   ];
   const byId = new Map([...live, ...test].map((p) => [p.id, p]));
+  const liveFiat = config.GUARDARIAN_API_KEY
+    ? createGuardarianProvider({ apiKey: config.GUARDARIAN_API_KEY, baseUrl: config.GUARDARIAN_API_URL, fetch: fetchFn })
+    : null;
+  const testFiat = createMockFiatProvider({ stageSeconds: config.MOCK_STAGE_SECONDS });
   return {
     forMode: (mode) => (mode === 'LIVE' ? live : test),
     get: (id) => byId.get(id),
+    fiatFor: (mode) => (mode === 'LIVE' ? liveFiat : testFiat),
+    fiatById: (id) => [liveFiat, testFiat].find((p) => p?.id === id) ?? undefined,
     all: () => [...live, ...test],
   };
 }
