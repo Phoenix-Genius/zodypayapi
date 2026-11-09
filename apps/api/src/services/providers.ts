@@ -160,6 +160,47 @@ export async function getRankedQuotes(
   return { quotes, failures };
 }
 
+/**
+ * Quotes for an exact amount SENT (flexible payments): every eligible provider at a fixed rate, and at a float
+ * rate where it offers one, ranked by what arrives (most first). Whatever arrives pays the payment.
+ */
+export async function getSendQuotes(
+  ctx: Ctx,
+  req: { mode: Mode; from: AssetRef; to: AssetRef; depositAmount: string; userIp: string },
+): Promise<RankedQuotes> {
+  const catalog = await getCatalog(ctx, req.mode);
+  const fromEntry = catalog.find((a) => a.coin === req.from.coin && a.network === req.from.network);
+  const toEntry = catalog.find((a) => a.coin === req.to.coin && a.network === req.to.network);
+  const providers = (await activeProviders(ctx, req.mode)).filter(
+    (p) => fromEntry?.deposit.includes(p.id) && toEntry?.settle.includes(p.id),
+  );
+  const quotes: Quote[] = [];
+  const failures: RankedQuotes['failures'] = [];
+  const asks = providers.flatMap((p) => [
+    { p, float: false },
+    ...(p.supportsFloat ? [{ p, float: true }] : []),
+  ]);
+  await Promise.all(
+    asks.map(async ({ p, float }) => {
+      try {
+        const q = await withTimeout(
+          p.quote({ from: req.from, to: req.to, depositAmount: req.depositAmount, float, userIp: req.userIp }),
+          QUOTE_TIMEOUT_MS,
+          p.id,
+        );
+        await recordProviderSuccess(p.id);
+        if (new Decimal(q.settleAmount).gt(0)) quotes.push({ ...q, context: { ...q.context, zpFloat: float ? '1' : '' } });
+      } catch (err) {
+        const pe = err instanceof ProviderError ? err : new ProviderError(p.id, 'unavailable', String(err));
+        failures.push({ provider: p.id, kind: pe.kind, message: pe.message });
+        await recordProviderFailure(ctx, p.id, pe);
+      }
+    }),
+  );
+  quotes.sort((a, b) => new Decimal(b.settleAmount).cmp(a.settleAmount));
+  return { quotes, failures };
+}
+
 export function withTimeout<T>(p: Promise<T>, ms: number, provider: string): Promise<T> {
   return new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new ProviderError(provider, 'unavailable', `timeout after ${ms}ms`)), ms);

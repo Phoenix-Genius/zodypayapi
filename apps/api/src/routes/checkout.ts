@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { Ctx } from '../context.js';
-import { coinCode, cryptoAddress, networkId } from '../lib/validation.js';
+import { coinCode, cryptoAddress, decimalString, networkId } from '../lib/validation.js';
 import { checkoutView, depositOptions, loadPayment, quoteForCheckout, startSwap } from '../services/checkout.js';
 import { fiatOption, quoteFiat, startFiatOrder } from '../services/fiat.js';
 
@@ -44,11 +44,12 @@ export async function checkoutRoutes(app: FastifyInstance, ctx: Ctx) {
   r.post(
     '/:id/quotes',
     {
-      schema: { params, body: z.object({ coin: coinCode, network: networkId }) },
+      schema: { params, body: z.object({ coin: coinCode, network: networkId, amount: decimalString.optional() }) },
       // Each call fans out to every provider, so keep this tight.
       config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
     },
-    async (req) => quoteForCheckout(ctx, req.params.id, req.body, req.ip),
+    async (req) =>
+      quoteForCheckout(ctx, req.params.id, { coin: req.body.coin, network: req.body.network }, req.ip, req.body.amount),
   );
 
   r.post(

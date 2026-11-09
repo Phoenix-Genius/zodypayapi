@@ -6,7 +6,8 @@ import { newId } from '../lib/ids.js';
 import { fmt } from '../lib/money.js';
 import { ProviderError, type AssetRef, type Quote } from '../providers/types.js';
 import { createDirectOrder, directQuote, directReceivers } from './direct.js';
-import { activeProviders, getCatalog, getRankedQuotes, recordProviderFailure } from './providers.js';
+import { activeProviders, getCatalog, getRankedQuotes, getSendQuotes, recordProviderFailure } from './providers.js';
+import { computeSettleAmount } from './pricing.js';
 import { latestSwapFor, publicSwap } from './payments.js';
 
 export async function loadPayment(ctx: Ctx, id: string): Promise<Payment> {
@@ -55,6 +56,7 @@ export async function checkoutView(ctx: Ctx, id: string) {
     description: p.description,
     amount: fmt(p.amount),
     currency: p.currency,
+    amount_flexible: p.amountFlexible,
     settlement: { coin: p.settleCoin, network: p.settleNetwork, expected_amount: fmt(p.settleExpected) },
     expires_at: p.expiresAt.toISOString(),
     success_url: p.successUrl,
@@ -73,19 +75,47 @@ interface StoredQuote {
   quote: Quote;
 }
 
-export async function quoteForCheckout(ctx: Ctx, id: string, from: AssetRef, userIp: string) {
+/**
+ * What a flexible payment suggests sending in `from`: the payment's price in that coin. A coin with no price
+ * falls back to what the best exact-amount quote asks for.
+ */
+async function suggestedSend(ctx: Ctx, p: Payment, from: AssetRef, userIp: string): Promise<string | null> {
+  try {
+    return await computeSettleAmount(ctx, { amount: p.amount, currency: p.currency, settleCoin: from.coin, mode: p.mode });
+  } catch {
+    const { quotes } = await getRankedQuotes(ctx, {
+      mode: p.mode,
+      from,
+      to: { coin: p.settleCoin, network: p.settleNetwork },
+      settleAmount: fmt(p.settleExpected),
+      userIp,
+    });
+    return quotes[0] ? fmt(quotes[0].depositAmount) : null;
+  }
+}
+
+/**
+ * Quotes for paying with `from`. A normal payment: the exact amount the merchant must receive, fixed rates.
+ * A flexible payment: `sendAmount` (or the suggested amount) sent, fixed and float rates, most received first.
+ */
+export async function quoteForCheckout(ctx: Ctx, id: string, from: AssetRef, userIp: string, sendAmount?: string) {
   const p = await loadPayment(ctx, id);
   assertPayable(p);
   const receiver = (await directReceivers(ctx, p)).find((r) => r.coin === from.coin && r.network === from.network);
+  const send = p.amountFlexible ? (sendAmount ?? (receiver ? undefined : await suggestedSend(ctx, p, from, userIp))) : undefined;
   const { quotes, failures } = receiver
-    ? { quotes: [await directQuote(ctx, p, receiver)], failures: [] as unknown[] }
-    : await getRankedQuotes(ctx, {
-    mode: p.mode,
-    from,
-    to: { coin: p.settleCoin, network: p.settleNetwork },
-    settleAmount: fmt(p.settleExpected),
-    userIp,
-  });
+    ? { quotes: [await directQuote(ctx, p, receiver, p.amountFlexible ? sendAmount : undefined)], failures: [] as unknown[] }
+    : p.amountFlexible
+      ? send
+        ? await getSendQuotes(ctx, { mode: p.mode, from, to: { coin: p.settleCoin, network: p.settleNetwork }, depositAmount: send, userIp })
+        : { quotes: [] as Quote[], failures: [] as unknown[] }
+      : await getRankedQuotes(ctx, {
+          mode: p.mode,
+          from,
+          to: { coin: p.settleCoin, network: p.settleNetwork },
+          settleAmount: fmt(p.settleExpected),
+          userIp,
+        });
   const out = [];
   for (const q of quotes) {
     const ref = newId('qt', 24);
@@ -101,11 +131,21 @@ export async function quoteForCheckout(ctx: Ctx, id: string, from: AssetRef, use
       deposit_amount: fmt(q.depositAmount),
       settle_amount: fmt(q.settleAmount),
       rate: fmt(q.rate),
+      /** Float rate: settle_amount is an estimate, set when the deposit is exchanged. */
+      float: q.context.zpFloat === '1',
+      /** The provider refunds there if the price moves too far, so the customer must give one. */
+      refund_required: q.provider === 'chainflip',
       expires_at: q.expiresAt,
     });
   }
   if (failures.length) ctx.log.info({ payment: p.id, failures }, 'some providers returned no quote');
-  return { quotes: out, compared: quotes.length + failures.length };
+  const limits = (failures as { message?: string }[]).filter((f) => /min|max|limit/i.test(f.message ?? '')).map((f) => f.message);
+  return {
+    quotes: out,
+    compared: quotes.length + failures.length,
+    send_amount: p.amountFlexible ? (out[0]?.deposit_amount ?? send ?? null) : null,
+    ...(p.amountFlexible && !out.length && limits.length ? { note: limits[0] } : {}),
+  };
 }
 
 export async function startSwap(ctx: Ctx, id: string, quoteRef: string, refundAddress: string | null, userIp: string) {

@@ -86,8 +86,9 @@ async function uniqueAmount(ctx: Ctx, r: Receiver, base: string): Promise<string
   throw conflict('Too many open payments to this wallet right now, please try again in a minute');
 }
 
-export async function directQuote(ctx: Ctx, p: Payment, r: Receiver): Promise<Quote> {
-  const base = await computeSettleAmount(ctx, { amount: p.amount, currency: p.currency, settleCoin: r.coin, mode: p.mode });
+/** `sendAmount`: a flexible payment's amount the customer chose to send (else the payment's price). */
+export async function directQuote(ctx: Ctx, p: Payment, r: Receiver, sendAmount?: string): Promise<Quote> {
+  const base = sendAmount ?? (await computeSettleAmount(ctx, { amount: p.amount, currency: p.currency, settleCoin: r.coin, mode: p.mode }));
   const amount = await uniqueAmount(ctx, r, base);
   return {
     provider: DIRECT,

@@ -45,6 +45,9 @@ export const PaymentSchema = z
     order_id: z.string(),
     amount: z.string(),
     currency: z.string(),
+    amount_flexible: z
+      .boolean()
+      .describe('The customer chose how much to send; the payment is paid by whatever arrived (`settlement.received_amount`)'),
     description: nullableString,
     settlement: z.object({
       coin: z.string(),
@@ -91,6 +94,13 @@ const CreatePaymentBody = z.object({
     .refine((m) => Object.keys(m).length <= 20, 'At most 20 metadata keys')
     .optional(),
   expires_in_minutes: z.number().int().min(15).max(1440).optional(),
+  amount_flexible: z
+    .boolean()
+    .optional()
+    .describe(
+      'For deposits and top-ups: `amount` is only a suggestion. The customer picks how much to send and gets the best rate ' +
+        '(fixed or float); the payment is `paid` with whatever arrives, never `underpaid`. Credit `settlement.received_amount`.',
+    ),
 });
 
 const security = [{ apiKey: [] }];
@@ -137,6 +147,7 @@ export async function v1Routes(app: FastifyInstance, ctx: Ctx) {
         cancelUrl: b.cancel_url,
         metadata: b.metadata,
         expiresInMinutes: b.expires_in_minutes,
+        amountFlexible: b.amount_flexible,
       };
       if (!key) {
         const p = await createPayment(ctx, merchantApp, mode, input);

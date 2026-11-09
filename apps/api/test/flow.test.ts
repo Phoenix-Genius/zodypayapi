@@ -157,6 +157,42 @@ describe('payment flow (test mode, mock providers)', () => {
     assert.equal(after.settlement.received_amount, '9');
   });
 
+  it('lets the customer pick the amount sent at the best fixed or float rate, paid by whatever arrives', async () => {
+    const created = await api('POST', '/v1/payments', { amount: '100', currency: 'USD', order_id: 'dep-1', amount_flexible: true });
+    assert.equal(created.statusCode, 201, created.body);
+    const p = created.json();
+    assert.equal(p.amount_flexible, true);
+    assert.equal((await env.app.inject({ method: 'GET', url: `/checkout/${p.id}` })).json().amount_flexible, true);
+
+    const quote = (payload: object) => env.app.inject({ method: 'POST', url: `/checkout/${p.id}/quotes`, payload });
+    const suggested = (await quote({ coin: 'ETH', network: 'ethereum' })).json();
+    assert.ok(Number(suggested.send_amount) > 0, 'without an amount: the price in that coin is suggested');
+    const q = (await quote({ coin: 'ETH', network: 'ethereum', amount: '0.01' })).json();
+    assert.equal(q.send_amount, '0.01');
+    assert.ok(q.quotes.every((x: { deposit_amount: string }) => x.deposit_amount === '0.01'), 'every quote is for the amount sent');
+    assert.ok(q.quotes.some((x: { float: boolean }) => x.float) && q.quotes.some((x: { float: boolean }) => !x.float), 'fixed and float');
+    const got = q.quotes.map((x: { settle_amount: string }) => Number(x.settle_amount));
+    assert.deepEqual(got, [...got].sort((a, b) => b - a), 'most received first');
+
+    const swap = await env.app.inject({
+      method: 'POST',
+      url: `/checkout/${p.id}/swaps`,
+      payload: { quote_ref: q.quotes[0].ref, refund_address: MOCK_UNDERPAY_REFUND_ADDRESS },
+    });
+    assert.equal(swap.statusCode, 201, swap.body);
+    await env.ctx.db.update(swaps).set({ nextPollAt: new Date(Date.now() - 1000) }).where(eq(swaps.paymentId, p.id));
+    await pollDueSwaps(env.ctx);
+    const after = (await api('GET', `/v1/payments/${p.id}`)).json();
+    assert.equal(after.status, 'paid', 'less than the estimate arrived, but the customer chose the amount: paid');
+    assert.ok(Number(after.settlement.received_amount) > 0);
+
+    const fixed = (await api('POST', '/v1/payments', { amount: '10', currency: 'USD', order_id: 'dep-2' })).json();
+    assert.equal(fixed.amount_flexible, false, 'off by default');
+    const fq = (await env.app.inject({ method: 'POST', url: `/checkout/${fixed.id}/quotes`, payload: { coin: 'ETH', network: 'ethereum', amount: '5' } })).json();
+    assert.equal(fq.send_amount, null);
+    assert.ok(fq.quotes.every((x: { float: boolean; settle_amount: string }) => !x.float && Number(x.settle_amount) >= 10), 'normal payments: exact amount, fixed');
+  });
+
   it('expires unpaid payments and emits an event', async () => {
     const p = (await api('POST', '/v1/payments', { amount: '5', currency: 'USD', order_id: 'order-3' })).json();
     await env.ctx.db.update(payments).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(payments.id, p.id));

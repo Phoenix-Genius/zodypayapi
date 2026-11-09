@@ -50,6 +50,13 @@
       "when": 1793284296338,
       "tag": "0006_exchange_float",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1793986406563,
+      "tag": "0007_payment_amount_flexible",
+      "breakpoints": true
     }
   ]
 }

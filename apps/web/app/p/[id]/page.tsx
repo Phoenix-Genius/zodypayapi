@@ -21,6 +21,8 @@ interface CheckoutView {
   description: string | null;
   amount: string;
   currency: string;
+  /** The customer picks how much to send; whatever arrives is credited. */
+  amount_flexible?: boolean;
   settlement: { coin: string; network: string; expected_amount: string };
   expires_at: string;
   success_url: string | null;
@@ -39,6 +41,17 @@ interface QuoteOption {
   rate: string;
   expires_at: string;
   direct?: boolean;
+  /** Float rate: settle_amount is an estimate. */
+  float?: boolean;
+  refund_required?: boolean;
+}
+
+interface Quotes {
+  quotes: QuoteOption[];
+  compared: number;
+  /** Flexible payments: the amount these quotes are for. */
+  send_amount?: string | null;
+  note?: string;
 }
 
 interface FiatQuote {
@@ -142,6 +155,7 @@ function Summary({ view }: { view: CheckoutView }) {
       <p className="text-sm text-muted">{view.merchant_name}</p>
       <p className="mt-1 text-3xl font-semibold tabular-nums tracking-tight">{formatMoney(view.amount, view.currency)}</p>
       <p className="mt-1 truncate text-sm text-muted">{view.description ?? `Order ${view.order_id}`}</p>
+      {view.amount_flexible && <p className="mt-1 text-xs text-muted">Send any amount · you get the best rate</p>}
     </div>
   );
 }
@@ -154,7 +168,9 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
   }>(`/checkout/${view.id}/options`);
   const [selected, setSelected] = useState<(Asset & { direct?: boolean }) | null>(null);
   const [payingFiat, setPayingFiat] = useState(false);
-  const [quotes, setQuotes] = useState<{ quotes: QuoteOption[]; compared: number } | null>(null);
+  const [quotes, setQuotes] = useState<Quotes | null>(null);
+  const flexible = !!view.amount_flexible;
+  const [sendAmt, setSendAmt] = useState('');
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -175,14 +191,18 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
     [data],
   );
 
-  async function pick(a: Asset) {
+  async function pick(a: Asset, amount?: string) {
     rememberAsset(a);
+    if (!amount) setSendAmt('');
     setSelected(a);
     setQuotes(null);
     setErr(null);
     setLoading(true);
     try {
-      setQuotes(await api(`/checkout/${view.id}/quotes`, { method: 'POST', body: { coin: a.coin, network: a.network } }));
+      const body = { coin: a.coin, network: a.network, ...(flexible && amount ? { amount } : {}) };
+      const q = await api<Quotes>(`/checkout/${view.id}/quotes`, { method: 'POST', body });
+      setQuotes(q);
+      if (flexible && !amount && q.send_amount) setSendAmt(q.send_amount);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -206,6 +226,9 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
 
   const best = quotes?.quotes[0];
   const bestExpired = best && new Date(best.expires_at).getTime() <= now;
+  const validAmt = /^\d+(\.\d+)?$/.test(sendAmt.trim()) && Number(sendAmt) > 0;
+  const amountChanged = flexible && validAmt && quotes?.send_amount != null && Number(sendAmt) !== Number(quotes.send_amount);
+  const needRefund = !!best?.refund_required && !refund.trim();
 
   if (payingFiat) return <FiatStep view={view} onBack={() => setPayingFiat(false)} onCreated={onCreated} />;
 
@@ -233,8 +256,27 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
           </div>
         )}
         {err && <Alert>{err}</Alert>}
-        {quotes && !best && <Alert tone="warning">No route is available for {selected.coin} right now. Please try another coin.</Alert>}
-        {best && (
+        {flexible && (sendAmt || quotes) && (
+          <form
+            className="space-y-1.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (validAmt) void pick(selected, sendAmt.trim());
+            }}
+          >
+            <span className="text-sm font-medium">How much {selected.coin} do you send?</span>
+            <div className="flex gap-2">
+              <Input inputMode="decimal" className="tabular-nums" value={sendAmt} onChange={(e) => setSendAmt(e.target.value)} placeholder="Amount" />
+              <Button type="submit" variant={amountChanged ? 'primary' : 'secondary'} disabled={!validAmt || loading}>
+                Get rate
+              </Button>
+            </div>
+          </form>
+        )}
+        {quotes && !best && (
+          <Alert tone="warning">{quotes.note ?? `No route is available for ${selected.coin} right now. Please try another coin.`}</Alert>
+        )}
+        {best && !amountChanged && (
           <>
             <div className="rounded-xl border border-brand/30 bg-brand-soft/40 p-4">
               <div className="flex items-baseline justify-between gap-3">
@@ -252,16 +294,17 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
               ) : (
                 <>
                   <div className="mt-2 flex items-baseline justify-between gap-3 text-sm">
-                    <span className="text-muted">Merchant receives</span>
+                    <span className="text-muted">{flexible ? 'You receive' : 'Merchant receives'}</span>
                     <span className="inline-flex items-center gap-1.5 tabular-nums">
                       <CoinIcon coin={view.settlement.coin} network={view.settlement.network} size={16} />
+                      {best.float ? '≈' : ''}
                       {formatAmount(best.settle_amount, 6)} {view.settlement.coin}
                     </span>
                   </div>
                   <p className="mt-3 text-xs text-muted">
-                    Best rate of {quotes.compared} provider{quotes.compared === 1 ? '' : 's'} · via {best.provider_name} · exchange and payout fees
-                    included
-                    {!bestExpired && ` · locked for ${timeLeft(best.expires_at, now)}`}
+                    Best rate of {quotes.compared} quote{quotes.compared === 1 ? '' : 's'} · via {best.provider_name} ·{' '}
+                    {best.float ? 'float rate: an estimate, set when your coins are exchanged' : 'fixed rate'} · exchange and payout fees included
+                    {!bestExpired && !best.float && ` · locked for ${timeLeft(best.expires_at, now)}`}
                   </p>
                 </>
               )}
@@ -273,17 +316,22 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
                   {quotes.quotes.map((qt, i) => (
                     <li key={qt.ref} className="flex justify-between px-3 py-2">
                       <span>
-                        {qt.provider_name} {i === 0 && <span className="text-xs text-success">best</span>}
+                        {qt.provider_name} {flexible && <span className="text-xs text-muted">{qt.float ? 'float' : 'fixed'}</span>}{' '}
+                        {i === 0 && <span className="text-xs text-success">best</span>}
                       </span>
-                      <span className="tabular-nums">{formatAmount(qt.deposit_amount)}</span>
+                      <span className="tabular-nums">
+                        {flexible ? `${qt.float ? '≈' : ''}${formatAmount(qt.settle_amount, 6)} ${view.settlement.coin}` : formatAmount(qt.deposit_amount)}
+                      </span>
                     </li>
                   ))}
                 </ul>
               </details>
             )}
-            {best.direct ? null : showRefund ? (
+            {best.direct ? null : showRefund || best.refund_required ? (
               <label className="block space-y-1.5">
-                <span className="text-sm font-medium">Refund address ({selected.coin} on {selected.network_name})</span>
+                <span className="text-sm font-medium">
+                  Refund address ({selected.coin} on {selected.network_name}){best.refund_required ? ' · required for this rate' : ''}
+                </span>
                 <Input spellCheck={false} className="font-mono" value={refund} onChange={(e) => setRefund(e.target.value)} placeholder="Your wallet address" />
                 <span className="block text-xs text-muted">Used only if the exchange has to return your funds.</span>
               </label>
@@ -297,7 +345,7 @@ function SelectStep({ view, now, expiredQuote, onCreated }: { view: CheckoutView
                 Refresh rate
               </Button>
             ) : (
-              <Button className="h-12 w-full text-base" loading={creating} onClick={() => confirm(best.ref)}>
+              <Button className="h-12 w-full text-base" loading={creating} disabled={needRefund} onClick={() => confirm(best.ref)}>
                 Continue to payment
               </Button>
             )}

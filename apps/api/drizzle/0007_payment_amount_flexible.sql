@@ -1,0 +1,1 @@
+ALTER TABLE `payments` ADD `amount_flexible` integer DEFAULT false NOT NULL;

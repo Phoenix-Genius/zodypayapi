@@ -111,6 +111,8 @@ export const payments = sqliteTable(
     settleMemo: text('settle_memo'),
     /** Settles to a platform wallet; the amount is credited to the merchant's balance. */
     custodial: integer('custodial', { mode: 'boolean' }).notNull().default(false),
+    /** The customer picks how much to send at the best rate (fixed or float); whatever arrives pays it. */
+    amountFlexible: integer('amount_flexible', { mode: 'boolean' }).notNull().default(false),
     settleExpected: money('settle_expected').notNull(),
     settleReceived: money('settle_received'),
     underpayTolBps: integer('underpay_tol_bps').notNull(),

@@ -34,6 +34,8 @@ export interface CreatePaymentInput {
   cancelUrl?: string;
   metadata?: Record<string, string>;
   expiresInMinutes?: number;
+  /** The customer picks how much to send; whatever arrives pays it (never underpaid). */
+  amountFlexible?: boolean;
 }
 
 export async function createPayment(
@@ -66,6 +68,7 @@ export async function createPayment(
       settleAddress: settle.address,
       settleMemo: settle.memo,
       custodial: settle.custodial,
+      amountFlexible: input.amountFlexible ?? false,
       settleExpected,
       underpayTolBps: app.underpayTolBps,
       successUrl: input.successUrl ?? null,
@@ -119,6 +122,7 @@ export function publicPayment(ctx: Ctx, p: Payment, latestSwap?: Swap | null) {
     order_id: p.orderId,
     amount: fmt(p.amount),
     currency: p.currency,
+    amount_flexible: p.amountFlexible,
     description: p.description,
     settlement: {
       coin: p.settleCoin,
@@ -237,7 +241,8 @@ export async function applySwapState(ctx: Ctx, swapId: string, state: SwapState)
               }
             : {};
         const expected = direct.settleExpected ?? current.settleExpected;
-        const full = received.gte(minAcceptable(expected, current.underpayTolBps));
+        // A flexible payment is paid by whatever arrived: the customer chose the amount.
+        const full = current.amountFlexible || received.gte(minAcceptable(expected, current.underpayTolBps));
         // Funds reached the merchant, so this wins over expired/canceled: report the truth.
         const p = await transition(
           tx,
